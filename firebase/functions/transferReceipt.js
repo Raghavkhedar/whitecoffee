@@ -18,6 +18,13 @@ function itemSummary(items) {
   return list.length > 3 ? `${shown} +${list.length - 3} more` : shown;
 }
 
+// Typed names vary: ignore case and spacing, and accept the first name alone.
+function isSamePerson(typed, name) {
+  const norm = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const t = norm(typed);
+  return !t || t === norm(name) || t === norm(name).split(" ")[0];
+}
+
 // senderName/receiverName come from users/{uid}: names typed into the transfer are forgeable.
 // receiverName is null when receiverId is not a real user.
 function buildReceiptNotices({
@@ -36,7 +43,7 @@ function buildReceiptNotices({
     title = `${kind} transfer to confirm`;
     const from = senderName || "A colleague";
     // The recipient may be an outsider; the person notified is only responsible for delivery.
-    body = !after.receivedBy || after.receivedBy === receiverName
+    body = isSamePerson(after.receivedBy, receiverName)
       ? `${from} sent you ${items}. Confirm in the app once it arrives.`
       : `${from} made you responsible for ${items} going to ${clip(after.receivedBy, 40)}. Confirm in the app once it arrives.`;
     recipients = [after.receiverId];

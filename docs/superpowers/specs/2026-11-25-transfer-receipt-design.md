@@ -71,3 +71,5 @@ Deploy indexes, functions and rules → run directory backfill → ship the Andr
 
 ## Change 2026-12-01: free-text recipient + responsible employee
 The recipient may be a customer, site or outsider with no app. `receivedBy` is now typed free text; `receiverId` now means the **employee responsible** for the delivery, who is notified and confirms. It may be the sender. No new fields; the responsible name is looked up from `receiverId`. This replaces "Receivers are always app users" and the "`receiverId` not the sender" create rule above. A self-responsible sender gets no notices about their own actions.
+
+**Rollout order:** deploy rules and functions before shipping the app. The old rules reject a self-responsible create, and because the write is not awaited the phone still shows success.

@@ -124,9 +124,11 @@ function PhotosSection({ paths }: { paths: string[] }) {
   );
 }
 
-function DetailModal({ row, label, onClose }: { row: Row; label: string; onClose: () => void }) {
+function DetailModal({ row, names, label, onClose }: { row: Row; names: Record<string, string>; label: string; onClose: () => void }) {
   const SKIP = new Set(['id', '_path']);
-  const entries = Object.entries(row).filter(([k]) => !SKIP.has(k));
+  const entries = Object.entries(row)
+    .filter(([k]) => !SKIP.has(k))
+    .map(([k, v]): [string, unknown] => k === 'receiverId' ? ['responsibleEmployee', names[String(v)] ?? '—'] : [k, v]);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 md:px-4" onClick={onClose}>
@@ -300,8 +302,9 @@ const RECEIPT_STYLE: Record<string, [string, string]> = {
 function Receipt({ row, names, onClose }: { row: Row; names: Record<string, string>; onClose: (row: Row) => void }) {
   const style = RECEIPT_STYLE[String(row.receiptStatus ?? '')];
   const { user } = useAccess();
-  // The rules refuse a non-admin closing their own transfer, so don't offer it.
-  const ownRow = row.userId === auth.currentUser?.uid && user?.role !== 'admin';
+  // The rules refuse a non-admin closing their own transfer, unless they are the responsible employee.
+  const me = auth.currentUser?.uid;
+  const ownRow = row.userId === me && row.receiverId !== me && user?.role !== 'admin';
   if (!row.receiverId || !style) return null;
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
@@ -331,12 +334,13 @@ export default function SubmissionsPage() {
   const [editing, setEditing] = useState<Row | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState('');
   const [names, setNames] = useState<Record<string, string>>({});
+  const [namesFailed, setNamesFailed] = useState(false);
 
   // uid -> name. `directory` is readable by any signed-in user, unlike `users`.
   useEffect(() => {
     getDocs(collection(db, 'directory'))
       .then(s => setNames(Object.fromEntries(s.docs.map(d => [d.id, String(d.data().name ?? '')]))))
-      .catch(err => console.error('directory load failed', err));
+      .catch(err => { console.error('directory load failed', err); setNamesFailed(true); });
   }, []);
 
   async function load(col: CollectionKey) {
@@ -432,6 +436,7 @@ export default function SubmissionsPage() {
         </select>
       </div>
 
+      {namesFailed && <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 text-sm">Could not load employee names, so responsible employees show blank (also in Excel). Reload the page.</div>}
       {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">{error}</div>}
 
       <div className="bg-white border border-[#E9E6E2] rounded-2xl overflow-hidden overflow-x-auto">
@@ -530,7 +535,7 @@ export default function SubmissionsPage() {
         )}
       </div>
 
-      {viewing && <DetailModal row={viewing} label={activeLabel} onClose={() => setViewing(null)} />}
+      {viewing && <DetailModal row={viewing} names={names} label={activeLabel} onClose={() => setViewing(null)} />}
       {editing && (
         <EditModal
           row={editing}

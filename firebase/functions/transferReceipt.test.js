@@ -72,6 +72,15 @@ test("an outside recipient is named in the responsible employee's message", () =
   assert.ok(build(null, { ...base, receivedBy: "C".repeat(9000) })[0].push.body.length < 200);
 });
 
+test("a differently typed name or a first name still counts as the employee", () => {
+  const body = (receivedBy) => buildReceiptNotices({
+    before: null, after: { ...base, receivedBy }, collection: "tool_transfers", docId: "t1",
+    senderId: "s1", senderName: "Asha", receiverName: "Ravi Kumar",
+  })[0].push.body;
+  for (const typed of ["ravi", "  RAVI   kumar ", "Ravi Kumar"]) assert.match(body(typed), /^Asha sent you/);
+  for (const typed of ["Kumar", "Ravi Traders"]) assert.match(body(typed), /made you responsible/);
+});
+
 test("a self-responsible sender is not told about their own actions", () => {
   const self = { ...base, receiverId: "s1" };
   const done = { ...self, receiptStatus: "received" };

@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** Transfers sent to this employee that are still open: confirm them or report a problem. */
+/** Open transfers this employee is responsible for: confirm them or report a problem. */
 @HiltViewModel
 class IncomingTransfersViewModel @Inject constructor(
     private val repository: RequestRepository,
