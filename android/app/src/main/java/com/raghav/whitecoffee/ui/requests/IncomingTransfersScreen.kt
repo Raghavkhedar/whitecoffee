@@ -63,7 +63,7 @@ private fun IncomingCard(
                 color = WcTheme.colors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
             )
             Text(
-                "${t.fromLocation} → ${t.toLocation} · ${t.transferDate}\nSent by ${t.userName}",
+                "${t.fromLocation} → ${t.toLocation} · ${t.transferDate}\nSent by ${t.userName}\nReceived by: ${t.receivedBy}",
                 color = WcTheme.colors.TextSecondary, fontSize = 13.sp,
             )
             Spacer(Modifier.height(8.dp))

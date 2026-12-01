@@ -34,7 +34,11 @@ function buildReceiptNotices({
   let recipients;
   if (!before) {
     title = `${kind} transfer to confirm`;
-    body = `${senderName || "A colleague"} sent you ${items}. Confirm in the app once it arrives.`;
+    const from = senderName || "A colleague";
+    // The recipient may be an outsider; the person notified is only responsible for delivery.
+    body = !after.receivedBy || after.receivedBy === receiverName
+      ? `${from} sent you ${items}. Confirm in the app once it arrives.`
+      : `${from} made you responsible for ${items} going to ${clip(after.receivedBy, 40)}. Confirm in the app once it arrives.`;
     recipients = [after.receiverId];
   } else if (status === "received") {
     const who = after.lastModifiedBy === after.receiverId ? receiverName : "The office";
@@ -47,6 +51,12 @@ function buildReceiptNotices({
     recipients = [...new Set([senderId, ...adminIds])];
   } else {
     return [];
+  }
+
+  // A sender who made themselves responsible is not told about their own actions.
+  const actor = before ? after.lastModifiedBy : senderId;
+  if (after.receiverId === senderId && actor === senderId) {
+    recipients = recipients.filter((id) => id !== senderId);
   }
 
   return recipients.map((userId) => {

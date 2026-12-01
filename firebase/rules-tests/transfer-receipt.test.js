@@ -97,13 +97,18 @@ for (const col of COLLECTIONS) {
     await assertFails(doc("receiver").update({ receiptStatus: "received", receiptAt: serverTimestamp() }));
   });
 
-  test(`${col}: a transfer cannot be born confirmed or addressed to its sender`, async () => {
+  test(`${col}: a transfer cannot be born confirmed`, async () => {
     await assertSucceeds(doc("sender", "new1").set(transfer()));
     await assertSucceeds(doc("sender", "new2").set({ userId: "sender" })); // old app builds
     await assertFails(doc("sender", "new3").set(transfer({ receiptStatus: "received" })));
     await assertFails(doc("sender", "new4").set(transfer({ receiptAt: Timestamp.now() })));
     await assertFails(doc("sender", "new5").set(transfer({ receiptNote: "x" })));
-    await assertFails(doc("sender", "new6").set(transfer({ receiverId: "sender" })));
+  });
+
+  test(`${col}: a sender may make themselves responsible, and only then confirm`, async () => {
+    await assertSucceeds(doc("sender", "self").set(transfer({ receiverId: "sender" })));
+    await assertSucceeds(doc("sender", "self").update(receipt("received", { lastModifiedBy: "sender" })));
+    await assertFails(doc("sender").update(receipt("received", { lastModifiedBy: "sender" })));
   });
 }
 

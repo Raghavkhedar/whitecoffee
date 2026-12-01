@@ -56,16 +56,16 @@ class MaterialTransferFragment : Fragment() {
                 submitting = submit is UiState.Loading,
                 error = (submit as? UiState.Error)?.message,
                 photos = photos,
-                receiverName = receiver?.name,
-                onPickReceiver = {
+                responsibleName = receiver?.name,
+                onPickResponsible = {
                     showReceiverPicker(requireContext(), employees) { receiver = it }
                     if (employees?.isEmpty() == true) viewModel.loadEmployees()
                 },
                 onBack = { findNavController().navigateUp() },
                 onAddPhoto = addPhoto,
                 onRemovePhoto = { photos = photos - it; viewModel.onPhotosChanged("material_transfers", photos) },
-                onSubmit = { from, to, by, items, notes ->
-                    viewModel.submitMaterialTransfer(from, to, by, receiver, items, notes, photos, date)
+                onSubmit = { from, to, by, receivedBy, items, notes ->
+                    viewModel.submitMaterialTransfer(from, to, by, receivedBy, receiver, items, notes, photos, date)
                 },
             )
         }

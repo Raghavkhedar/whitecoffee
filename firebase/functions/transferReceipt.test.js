@@ -51,7 +51,7 @@ test("IDs are deterministic, so a retried event cannot push twice", () => {
 
 test("names come from the user records, never from what the sender typed", () => {
   const forged = { ...base, userName: "HR", receivedBy: "The Director" };
-  assert.match(build(null, forged)[0].push.body, /^Asha sent you/);
+  assert.match(build(null, forged)[0].push.body, /^Asha made you responsible/);
   assert.match(build(base, { ...forged, receiptStatus: "received", lastModifiedBy: "r1" })[0].push.body, /^Ravi/);
   const problem = build(base, { ...forged, receiptStatus: "problem", receiptNote: "x" })[0];
   assert.match(problem.push.body, /^Ravi/);
@@ -63,6 +63,23 @@ test("sender-written item text cannot grow a message without bound", () => {
   assert.ok(body.length < 200, String(body.length));
   const note = build(base, { ...base, items, receiptStatus: "problem", receiptNote: "n".repeat(500) })[0];
   assert.ok(note.push.body.length <= 400);
+});
+
+test("an outside recipient is named in the responsible employee's message", () => {
+  const body = build(null, { ...base, receivedBy: "Acme Ltd" })[0].push.body;
+  assert.match(body, /^Asha made you responsible for Drill x2 going to Acme Ltd\./);
+  assert.match(build(null, base)[0].push.body, /^Asha sent you/);
+  assert.ok(build(null, { ...base, receivedBy: "C".repeat(9000) })[0].push.body.length < 200);
+});
+
+test("a self-responsible sender is not told about their own actions", () => {
+  const self = { ...base, receiverId: "s1" };
+  const done = { ...self, receiptStatus: "received" };
+  assert.deepEqual(build(null, self), []);
+  assert.deepEqual(build(self, { ...done, lastModifiedBy: "s1" }), []);
+  assert.deepEqual(to(build(self, { ...done, lastModifiedBy: "a1" })), ["s1"]);
+  const problem = { ...self, receiptStatus: "problem", receiptNote: "x", lastModifiedBy: "s1" };
+  assert.deepEqual(to(build(self, problem)), ["a1"]);
 });
 
 test("a receiver who is not a real user gets nothing written", () => {

@@ -68,3 +68,6 @@ Per-item received quantities, receiver viewing the sender's photos (Storage rule
 
 ## Rollout (each step only when you say so)
 Deploy indexes, functions and rules → run directory backfill → ship the Android release (version bump).
+
+## Change 2026-12-01: free-text recipient + responsible employee
+The recipient may be a customer, site or outsider with no app. `receivedBy` is now typed free text; `receiverId` now means the **employee responsible** for the delivery, who is notified and confirms. It may be the sender. No new fields; the responsible name is looked up from `receiverId`. This replaces "Receivers are always app users" and the "`receiverId` not the sender" create rule above. A self-responsible sender gets no notices about their own actions.

@@ -1269,7 +1269,7 @@ exports.exportToSheets = onSchedule(
         "Submitted At", "Employee Name", "Employee ID", "Transfer Date",
         "From", "To", "Transferred By", "Received By",
         "Item Name", "Make", "Spec 1", "Spec 2", "Quantity", "Unit", "Condition", "Notes", "Photo URLs",
-        "Receipt Status", "Receipt Note", "Received At",
+        "Receipt Status", "Receipt Note", "Received At", "Responsible Employee",
       ];
       const rows = [];
       snap.docs.forEach((doc) => {
@@ -1281,7 +1281,7 @@ exports.exportToSheets = onSchedule(
         // transfers dated the same day.
         const sortKey = [d.transferDate || "", millisOf(d.submittedAt)];
         const base   = [ts(d.submittedAt), userNameMap.get(uid) ?? d.userName ?? "", userEmpIdMap.get(uid) ?? d.employeeId ?? "", dmy(d.transferDate), d.fromLocation || "", d.toLocation || "", d.transferredBy || "", d.receivedBy || ""];
-        const receipt = [d.receiptStatus || "", d.receiptNote || "", d.receiptStatus === "received" ? ts(d.receiptAt) : ""];
+        const receipt = [d.receiptStatus || "", d.receiptNote || "", d.receiptStatus === "received" ? ts(d.receiptAt) : "", userNameMap.get(d.receiverId) ?? ""];
         if (items.length === 0) rows.push({ sortKey, row: [...base, "", "", "", "", "", "", "", d.notes || "", photos, ...receipt] });
         else items.forEach((item) => rows.push({ sortKey, row: [...base, item.itemName || "", item.make || "", item.spec1 || "", item.spec2 || "", item.quantity ?? "", item.unit || "", item.condition || "", d.notes || "", photos, ...receipt] }));
       });
@@ -1297,7 +1297,7 @@ exports.exportToSheets = onSchedule(
         "Submitted At", "Employee Name", "Employee ID", "Transfer Date",
         "From", "To", "Transferred By", "Received By",
         "Item Name", "Make", "Spec 1", "Spec 2", "Quantity", "Unit", "Condition", "Notes", "Photo URLs",
-        "Receipt Status", "Receipt Note", "Received At",
+        "Receipt Status", "Receipt Note", "Received At", "Responsible Employee",
       ];
       const rows = [];
       snap.docs.forEach((doc) => {
@@ -1309,7 +1309,7 @@ exports.exportToSheets = onSchedule(
         // transfers dated the same day.
         const sortKey = [d.transferDate || "", millisOf(d.submittedAt)];
         const base  = [ts(d.submittedAt), userNameMap.get(uid) ?? d.userName ?? "", userEmpIdMap.get(uid) ?? d.employeeId ?? "", dmy(d.transferDate), d.fromLocation || "", d.toLocation || "", d.transferredBy || "", d.receivedBy || ""];
-        const receipt = [d.receiptStatus || "", d.receiptNote || "", d.receiptStatus === "received" ? ts(d.receiptAt) : ""];
+        const receipt = [d.receiptStatus || "", d.receiptNote || "", d.receiptStatus === "received" ? ts(d.receiptAt) : "", userNameMap.get(d.receiverId) ?? ""];
         if (items.length === 0) rows.push({ sortKey, row: [...base, "", "", "", "", "", "", "", d.notes || "", photos, ...receipt] });
         else items.forEach((item) => rows.push({ sortKey, row: [...base, item.itemName || "", item.make || "", item.spec1 || "", item.spec2 || "", item.quantity ?? "", item.unit || "", item.condition || "", d.notes || "", photos, ...receipt] }));
       });
