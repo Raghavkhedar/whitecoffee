@@ -1,6 +1,6 @@
 # WhiteCoffee — Claude Code Context File
 ### Android side of the whitecoffee monorepo. Root context: ../CLAUDE.md
-### Released: v1.16 / versionCode 16. Per-change history lives in git, not here.
+### Released: v1.17 / versionCode 17. Per-change history lives in git, not here.
 
 ---
 
