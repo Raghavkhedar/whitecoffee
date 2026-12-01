@@ -313,11 +313,12 @@ See `SiteRepository.kt` and `SiteTask.kt` for re-enable instructions.
 ### Transfer receipt (`material_transfers`, `tool_transfers`)
 | Field | Notes |
 |---|---|
-| receiverId | uid picked from `/directory`; absent on old records and `mobile/` submissions |
+| receivedBy | free text: whoever physically gets the goods (may be a customer or outsider) |
+| receiverId | uid of the **responsible employee** (may be the sender), picked from `/directory`; absent on old records and `mobile/` submissions |
 | receiptStatus | pending → received / problem; problem → received. `received` is final |
 | receiptNote / receiptAt | written by the receiver (note required for problem) |
 
-Only the receiver (or admin / Submissions tab) may change these; rules enforce it. `/directory/{uid}`
+Only the responsible employee (or admin / Submissions tab) may change these; rules enforce it. `/directory/{uid}`
 (`name`, `employeeId`, `active`) is written only by the `syncDirectory` function. Notifications come
 from `onMaterialTransferWritten` / `onToolTransferWritten` (`transferReceipt.js`).
 Design: `../docs/superpowers/specs/2026-11-25-transfer-receipt-design.md`

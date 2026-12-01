@@ -12,7 +12,6 @@ import com.raghav.whitecoffee.data.model.TransferItem
 import com.raghav.whitecoffee.fake.FakeNetworkMonitor
 import com.raghav.whitecoffee.fake.FakePhotoPipeline
 import com.raghav.whitecoffee.fake.FakeRequestRepository
-import com.raghav.whitecoffee.fake.FakeSessionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -61,7 +60,7 @@ class PhotoSubmitViewModelTest {
         MaterialToolRequestViewModel(repo, photos, FakeNetworkMonitor())
 
     private fun transferVm() =
-        TransferViewModel(repo, photos, FakeNetworkMonitor(), FakeSessionManager())
+        TransferViewModel(repo, photos, FakeNetworkMonitor())
 
     /**
      * Uri is abstract with a private constructor, so a test cannot build a real one. Nothing
@@ -82,7 +81,7 @@ class PhotoSubmitViewModelTest {
     fun `a picked past date is what gets written`() = runTest(dispatcher) {
         val past = LocalDate.of(2026, 1, 5)
 
-        transferVm().submitToolTransfer("A", "B", "x", asha, transferItems(), "", date = past)
+        transferVm().submitToolTransfer("A", "B", "x", "Acme Ltd", asha, transferItems(), "", date = past)
         MaterialToolBuyViewModel(repo, photos, FakeNetworkMonitor()).submitPurchase(
             "S-001", "Site", listOf(PurchaseItem(itemName = "Cement", quantity = 1.0)), "", date = past,
         )
@@ -233,7 +232,7 @@ class PhotoSubmitViewModelTest {
 
     @Test
     fun `a transfer is addressed to the picked employee and awaits their receipt`() = runTest(dispatcher) {
-        transferVm().submitToolTransfer("Depot", "Site A", "Ravi", asha, transferItems(), "")
+        transferVm().submitToolTransfer("Depot", "Site A", "Ravi", "Acme Ltd", asha, transferItems(), "")
         advanceUntilIdle()
 
         val transfer = repo.written.single().third as Transfer
@@ -251,23 +250,23 @@ class PhotoSubmitViewModelTest {
     }
 
     @Test
-    fun `the picker offers active colleagues only, never the sender`() = runTest(dispatcher) {
+    fun `the picker offers active colleagues only, including the sender`() = runTest(dispatcher) {
         repo.directory = listOf(
             Employee("u2", "Zed"), Employee("u1", "Me"), Employee("u3", "Gone", active = false), Employee("u4", "Amy"),
         )
         val vm = transferVm()
         advanceUntilIdle()
 
-        assertEquals(listOf("Amy", "Zed"), vm.employees.value!!.map { it.name })
+        assertEquals(listOf("Amy", "Me", "Zed"), vm.employees.value!!.map { it.name })
     }
 
     @Test
     fun `material and tool transfers land in different collections`() = runTest(dispatcher) {
         val vm = transferVm()
 
-        vm.submitMaterialTransfer("Depot", "Site A", "Ravi", asha, transferItems(), "")
+        vm.submitMaterialTransfer("Depot", "Site A", "Ravi", "Acme Ltd", asha, transferItems(), "")
         advanceUntilIdle()
-        vm.submitToolTransfer("Depot", "Site B", "Ravi", asha, transferItems(), "")
+        vm.submitToolTransfer("Depot", "Site B", "Ravi", "Acme Ltd", asha, transferItems(), "")
         advanceUntilIdle()
 
         assertEquals(
@@ -277,31 +276,43 @@ class PhotoSubmitViewModelTest {
     }
 
     @Test
-    fun `a transfer missing its receiver is refused`() = runTest(dispatcher) {
+    fun `a transfer with nobody responsible is refused`() = runTest(dispatcher) {
         val vm = transferVm()
 
-        vm.submitMaterialTransfer("Depot", "Site A", "Ravi", null, transferItems(), "")
+        vm.submitMaterialTransfer("Depot", "Site A", "Ravi", "Acme Ltd", null, transferItems(), "")
         advanceUntilIdle()
 
         assertTrue(repo.written.isEmpty())
         assertEquals(
-            "Please choose who is receiving.",
+            "Please choose the responsible employee.",
             (vm.submitState.value as UiState.Error).message,
         )
+    }
+
+    @Test
+    fun `a transfer with no recipient name is refused`() = runTest(dispatcher) {
+        val vm = transferVm()
+
+        vm.submitMaterialTransfer("Depot", "Site A", "Ravi", "  ", asha, transferItems(), "")
+        advanceUntilIdle()
+
+        assertTrue(repo.written.isEmpty())
+        assertEquals("Please enter who is receiving.", (vm.submitState.value as UiState.Error).message)
     }
 
     @Test
     fun `transfer fields are trimmed before they are stored`() = runTest(dispatcher) {
         val vm = transferVm()
 
-        vm.submitMaterialTransfer("  Depot  ", "  Site A  ", "  Ravi  ", asha, transferItems(), "  n  ")
+        vm.submitMaterialTransfer("  Depot  ", "  Site A  ", "  Ravi  ", "  Acme Ltd  ", asha, transferItems(), "  n  ")
         advanceUntilIdle()
 
         val transfer = repo.written.single().third as Transfer
         assertEquals("Depot", transfer.fromLocation)
         assertEquals("Site A", transfer.toLocation)
         assertEquals("Ravi", transfer.transferredBy)
-        assertEquals("Asha", transfer.receivedBy)
+        assertEquals("Acme Ltd", transfer.receivedBy)
+        assertEquals("u2", transfer.receiverId)
         assertEquals("n", transfer.notes)
     }
 

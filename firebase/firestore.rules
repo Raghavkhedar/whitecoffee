@@ -296,13 +296,12 @@ service cloud.firestore {
     }
 
     // ── Transfer receipt ─────────────────────────────────────────────────
-    // A transfer names its receiver (`receiverId`). A sender may only create it unconfirmed,
-    // and only that receiver may later move it pending → received|problem, problem → received.
-    function createdUnreceived(userId) {
+    // `receiverId` is the employee responsible for the delivery (may be the sender; the actual
+    // recipient is the free-text `receivedBy`). Created unconfirmed; only that employee may move it pending → received|problem, problem → received.
+    function createdUnreceived() {
       let d = request.resource.data;
       return !d.keys().hasAny(['receiptNote', 'receiptAt'])
-             && d.get('receiptStatus', 'pending') == 'pending'
-             && d.get('receiverId', '') != userId;
+             && d.get('receiptStatus', 'pending') == 'pending';
     }
 
     function isReceiptByReceiver() {
@@ -432,7 +431,7 @@ service cloud.firestore {
         allow read:   if isLoggedIn() && (isOwner(userId) || isAdmin() || canAccessSubmissions());
         allow read:   if isLoggedIn() && resource.data.receiverId == request.auth.uid;
         allow create: if isLoggedIn() && isOwner(userId) && isActive() && createdUnreviewed()
-                      && createdUnreceived(userId);
+                      && createdUnreceived();
         // notSelf: a Submissions manager must not approve their own submitted work.
         allow update: if isLoggedIn() && isReceiptByReceiver();
         allow update: if isLoggedIn() && (
@@ -448,7 +447,7 @@ service cloud.firestore {
         allow read:   if isLoggedIn() && (isOwner(userId) || isAdmin() || canAccessSubmissions());
         allow read:   if isLoggedIn() && resource.data.receiverId == request.auth.uid;
         allow create: if isLoggedIn() && isOwner(userId) && isActive() && createdUnreviewed()
-                      && createdUnreceived(userId);
+                      && createdUnreceived();
         // notSelf: a Submissions manager must not approve their own submitted work.
         allow update: if isLoggedIn() && isReceiptByReceiver();
         allow update: if isLoggedIn() && (

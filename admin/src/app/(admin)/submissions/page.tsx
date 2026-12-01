@@ -124,9 +124,11 @@ function PhotosSection({ paths }: { paths: string[] }) {
   );
 }
 
-function DetailModal({ row, label, onClose }: { row: Row; label: string; onClose: () => void }) {
+function DetailModal({ row, names, label, onClose }: { row: Row; names: Record<string, string>; label: string; onClose: () => void }) {
   const SKIP = new Set(['id', '_path']);
-  const entries = Object.entries(row).filter(([k]) => !SKIP.has(k));
+  const entries = Object.entries(row)
+    .filter(([k]) => !SKIP.has(k))
+    .map(([k, v]): [string, unknown] => k === 'receiverId' ? ['responsibleEmployee', names[String(v)] ?? '—'] : [k, v]);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 md:px-4" onClick={onClose}>
@@ -173,9 +175,7 @@ function EditModal({
   onClose: () => void;
   onSaved: (updated: Row) => void;
 }) {
-  // With a receiver set, access and notifications follow receiverId, so renaming
-  // receivedBy alone would mislead.
-  const fields = EDITABLE_FIELDS[collectionKey].filter(f => !(f.key === 'receivedBy' && row.receiverId));
+  const fields = EDITABLE_FIELDS[collectionKey];
   const [form, setForm] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     fields.forEach(f => { init[f.key] = String(row[f.key] ?? ''); });
@@ -298,15 +298,19 @@ const RECEIPT_STYLE: Record<string, [string, string]> = {
   problem:  ['Problem',          'bg-red-50 text-red-600'],
 };
 
-// Only transfers addressed to a receiver carry a receipt; older rows render nothing.
-function Receipt({ row, onClose }: { row: Row; onClose: (row: Row) => void }) {
+// Only transfers with a responsible employee (receiverId) carry a receipt; others render nothing.
+function Receipt({ row, names, onClose }: { row: Row; names: Record<string, string>; onClose: (row: Row) => void }) {
   const style = RECEIPT_STYLE[String(row.receiptStatus ?? '')];
   const { user } = useAccess();
-  // The rules refuse a non-admin closing their own transfer, so don't offer it.
-  const ownRow = row.userId === auth.currentUser?.uid && user?.role !== 'admin';
+  // The rules refuse a non-admin closing their own transfer, unless they are the responsible employee.
+  const me = auth.currentUser?.uid;
+  const ownRow = row.userId === me && row.receiverId !== me && user?.role !== 'admin';
   if (!row.receiverId || !style) return null;
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span className="basis-full text-[12px] text-[#6B635C]">
+        {String(row.receivedBy ?? '—')} · Responsible: {names[String(row.receiverId)] ?? '—'}
+      </span>
       <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap ${style[1]}`}
         title={String(row.receiptNote ?? '')}>{style[0]}</span>
       {row.receiptStatus !== 'received' && !ownRow && (
@@ -329,6 +333,15 @@ export default function SubmissionsPage() {
   const [viewing, setViewing] = useState<Row | null>(null);
   const [editing, setEditing] = useState<Row | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState('');
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [namesFailed, setNamesFailed] = useState(false);
+
+  // uid -> name. `directory` is readable by any signed-in user, unlike `users`.
+  useEffect(() => {
+    getDocs(collection(db, 'directory'))
+      .then(s => setNames(Object.fromEntries(s.docs.map(d => [d.id, String(d.data().name ?? '')]))))
+      .catch(err => { console.error('directory load failed', err); setNamesFailed(true); });
+  }, []);
 
   async function load(col: CollectionKey) {
     setLoading(true);
@@ -358,6 +371,7 @@ export default function SubmissionsPage() {
         if (k === 'id' || k === '_path') continue;
         flat[k.replace(/([A-Z])/g, ' $1').trim()] = fmtValue(v);
       }
+      if (row.receiverId) flat['Responsible Employee'] = names[String(row.receiverId)] ?? '';
       return flat;
     });
     downloadSheet(active, active.slice(0, 31), exportRows);
@@ -422,6 +436,7 @@ export default function SubmissionsPage() {
         </select>
       </div>
 
+      {namesFailed && <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 text-sm">Could not load employee names, so responsible employees show blank (also in Excel). Reload the page.</div>}
       {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">{error}</div>}
 
       <div className="bg-white border border-[#E9E6E2] rounded-2xl overflow-hidden overflow-x-auto">
@@ -459,7 +474,7 @@ export default function SubmissionsPage() {
                     <span>{String(row.workDescription)}</span>
                   ) : '—'}
                 </div>
-                <div className="mt-2 empty:hidden"><Receipt row={row} onClose={markReceived} /></div>
+                <div className="mt-2 empty:hidden"><Receipt row={row} names={names} onClose={markReceived} /></div>
                 <div className="flex items-center gap-4 mt-2">
                   <button onClick={() => setViewing(row)} className="text-primary text-xs font-medium hover:underline">View</button>
                   <button onClick={() => setEditing(row)} className="text-[#9A938C] text-xs font-medium hover:text-primary hover:underline">Edit</button>
@@ -503,7 +518,7 @@ export default function SubmissionsPage() {
                   </td>
                   {isTransfer && (
                     <td className={`${TD} text-[#9A938C]`}>
-                      {row.receiverId ? <Receipt row={row} onClose={markReceived} /> : '—'}
+                      {row.receiverId ? <Receipt row={row} names={names} onClose={markReceived} /> : '—'}
                     </td>
                   )}
                   <td className={`${TD} pr-[18px] text-right`}>
@@ -520,7 +535,7 @@ export default function SubmissionsPage() {
         )}
       </div>
 
-      {viewing && <DetailModal row={viewing} label={activeLabel} onClose={() => setViewing(null)} />}
+      {viewing && <DetailModal row={viewing} names={names} label={activeLabel} onClose={() => setViewing(null)} />}
       {editing && (
         <EditModal
           row={editing}

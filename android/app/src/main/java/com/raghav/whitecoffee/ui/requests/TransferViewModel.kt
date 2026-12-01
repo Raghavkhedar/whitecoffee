@@ -8,7 +8,6 @@ import com.raghav.whitecoffee.data.model.TransferItem
 import com.raghav.whitecoffee.data.network.NetworkMonitor
 import com.raghav.whitecoffee.data.photo.PhotoPipeline
 import com.raghav.whitecoffee.data.repository.RequestRepository
-import com.raghav.whitecoffee.data.session.SessionManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,12 +27,11 @@ class TransferViewModel @Inject constructor(
     requestRepository: RequestRepository,
     photos: PhotoPipeline,
     networkMonitor: NetworkMonitor,
-    private val sessionManager: SessionManager,
 ) : PhotoSubmitViewModel(requestRepository, photos, networkMonitor) {
 
     private val _employees = MutableStateFlow<List<Employee>?>(null)
 
-    /** Who a transfer can be addressed to; null while still loading. */
+    /** Who can be made responsible for a transfer (self included); null while still loading. */
     val employees: StateFlow<List<Employee>?> = _employees.asStateFlow()
 
     init { loadEmployees() }
@@ -42,7 +40,7 @@ class TransferViewModel @Inject constructor(
         _employees.value = null
         viewModelScope.launch {
             _employees.value = requestRepository.getDirectory().getOrDefault(emptyList())
-                .filter { it.active && it.uid != sessionManager.userId }
+                .filter { it.active }
                 .sortedBy { it.name.lowercase() }
         }
     }
@@ -55,26 +53,28 @@ class TransferViewModel @Inject constructor(
         fromLocation: String,
         toLocation: String,
         transferredBy: String,
+        receivedBy: String,
         receiver: Employee?,
         items: List<TransferItem>,
         notes: String,
         photoUris: List<Uri> = emptyList(),
         date: LocalDate = LocalDate.now(),
     ) = submitTransfer(
-        MATERIAL_TRANSFERS, fromLocation, toLocation, transferredBy, receiver, items, notes, photoUris, date,
+        MATERIAL_TRANSFERS, fromLocation, toLocation, transferredBy, receivedBy, receiver, items, notes, photoUris, date,
     ) { docId, transfer -> requestRepository.submitMaterialTransfer(transfer, docId, emptyList()) }
 
     fun submitToolTransfer(
         fromLocation: String,
         toLocation: String,
         transferredBy: String,
+        receivedBy: String,
         receiver: Employee?,
         items: List<TransferItem>,
         notes: String,
         photoUris: List<Uri> = emptyList(),
         date: LocalDate = LocalDate.now(),
     ) = submitTransfer(
-        TOOL_TRANSFERS, fromLocation, toLocation, transferredBy, receiver, items, notes, photoUris, date,
+        TOOL_TRANSFERS, fromLocation, toLocation, transferredBy, receivedBy, receiver, items, notes, photoUris, date,
     ) { docId, transfer -> requestRepository.submitToolTransfer(transfer, docId, emptyList()) }
 
     private fun submitTransfer(
@@ -82,6 +82,7 @@ class TransferViewModel @Inject constructor(
         from: String,
         to: String,
         transferredBy: String,
+        receivedBy: String,
         receiver: Employee?,
         items: List<TransferItem>,
         notes: String,
@@ -91,7 +92,7 @@ class TransferViewModel @Inject constructor(
     ) = submit(
         collection = collection,
         photoUris = photoUris,
-        validate = { validateInputs(from, to, transferredBy, receiver, items) },
+        validate = { validateInputs(from, to, transferredBy, receivedBy, receiver, items) },
         write = { docId ->
             write(
                 docId,
@@ -99,8 +100,8 @@ class TransferViewModel @Inject constructor(
                     fromLocation  = from.trim(),
                     toLocation    = to.trim(),
                     transferredBy = transferredBy.trim(),
-                    receivedBy    = receiver!!.name,
-                    receiverId    = receiver.uid,
+                    receivedBy    = receivedBy.trim(),
+                    receiverId    = receiver!!.uid,
                     receiptStatus = "pending",
                     items         = items,
                     notes         = notes.trim(),
@@ -120,13 +121,15 @@ class TransferViewModel @Inject constructor(
             from: String,
             to: String,
             transferredBy: String,
+            receivedBy: String,
             receiver: Employee?,
             items: List<TransferItem>,
         ): String? = when {
             from.isBlank() -> "Please enter the from location."
             to.isBlank() -> "Please enter the to location."
             transferredBy.isBlank() -> "Please enter who is transferring."
-            receiver == null -> "Please choose who is receiving."
+            receivedBy.isBlank() -> "Please enter who is receiving."
+            receiver == null -> "Please choose the responsible employee."
             items.isEmpty() -> "Please add at least one item."
             items.any { it.itemName.isBlank() || it.quantity <= 0 } ->
                 "Please fill in all item names and quantities."

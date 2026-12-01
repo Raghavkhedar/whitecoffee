@@ -37,7 +37,7 @@ fun IncomingTransfersScreen(
             is UiState.Error -> Text(state.message, color = WcTheme.colors.DangerFg)
             is UiState.Empty -> EmptyState(
                 Ms.check_circle, "Nothing to confirm",
-                if (isOnline) "Transfers sent to you appear here."
+                if (isOnline) "Transfers you need to confirm appear here."
                 else "You are offline. A recent transfer may not have reached this phone yet.",
             )
             is UiState.Success -> state.data.forEach { item ->
@@ -63,7 +63,7 @@ private fun IncomingCard(
                 color = WcTheme.colors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
             )
             Text(
-                "${t.fromLocation} → ${t.toLocation} · ${t.transferDate}\nSent by ${t.userName}",
+                "${t.fromLocation} → ${t.toLocation} · ${t.transferDate}\nSent by ${t.userName}\nReceived by: ${t.receivedBy}",
                 color = WcTheme.colors.TextSecondary, fontSize = 13.sp,
             )
             Spacer(Modifier.height(8.dp))

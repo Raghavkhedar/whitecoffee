@@ -6,7 +6,7 @@ import com.raghav.whitecoffee.data.model.Employee
 
 // shortcut: a plain scrolling list; add search when the staff list gets long to scroll.
 fun showReceiverPicker(context: Context, employees: List<Employee>?, onPick: (Employee) -> Unit) {
-    val dialog = AlertDialog.Builder(context).setTitle("Received by")
+    val dialog = AlertDialog.Builder(context).setTitle("Responsible employee")
     if (employees.isNullOrEmpty()) {
         dialog.setMessage(
             if (employees == null) "The employee list is still loading. Tap again in a moment."
