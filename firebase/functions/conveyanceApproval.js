@@ -28,4 +28,11 @@ function isFrozenConveyance(rec) {
   return rec.markedBy === "admin" || rec.status === "approved" || rec.status === "rejected";
 }
 
-module.exports = { effectiveConveyanceAmount, isFrozenConveyance };
+// Older apps ask sales for a second Home In at the first site; with a saved home location it
+// would be paid as a trip home. `events` is one user's day in time order.
+function dropRepeatHomeIns(events) {
+  const first = events.findIndex((e) => e.type === "home_in");
+  return events.filter((e, i) => e.type !== "home_in" || i === first);
+}
+
+module.exports = { effectiveConveyanceAmount, isFrozenConveyance, dropRepeatHomeIns };

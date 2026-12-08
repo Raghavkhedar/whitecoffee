@@ -78,7 +78,7 @@ const { buildEntry } = require("./auditLog");
 // underlying value instead of the formatted cell — sorting a "10/08/2026" string
 // orders by day-of-month. See dateFormat.js.
 const { dmy, tsIST, millisOf, byKeys } = require("./dateFormat");
-const { effectiveConveyanceAmount, isFrozenConveyance } = require("./conveyanceApproval");
+const { effectiveConveyanceAmount, isFrozenConveyance, dropRepeatHomeIns } = require("./conveyanceApproval");
 
 admin.initializeApp();
 setGlobalOptions({ maxInstances: 10 });
@@ -1407,13 +1407,17 @@ exports.exportToSheets = onSchedule(
         if (!grouped.has(key)) grouped.set(key, []);
         grouped.get(key).push(d);
       });
-      grouped.forEach((events) => events.sort((a, b) => a.timestamp.seconds - b.timestamp.seconds));
+      grouped.forEach((events, key) => {
+        events.sort((a, b) => a.timestamp.seconds - b.timestamp.seconds);
+        grouped.set(key, dropRepeatHomeIns(events));
+      });
 
       const buildRoute = (events) => {
         const parts = [];
         events.forEach((e) => {
           let loc = "";
           if (e.type === "home_in"   || e.type === "home_out")   loc = "Home";
+          if (e.type === "office_in" || e.type === "office_out") loc = e.locationName || "Office";
           if (e.type === "site_in"   || e.type === "site_out")   loc = e.siteName   || "Site";
           if (e.type === "market_in" || e.type === "market_out") loc = e.marketName || "Market";
           if (loc && parts[parts.length - 1] !== loc) parts.push(loc);

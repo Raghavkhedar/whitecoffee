@@ -118,13 +118,16 @@ data class AttendanceRecord(
 fun deriveAttendanceState(events: List<AttendanceRecord>): AttendanceState {
     if (events.isEmpty()) return AttendanceState.NoRecord
     if (events.any { it.type == AttendanceType.HOME_OUT }) return AttendanceState.DayComplete
-    return when (events.last().type) {
-        AttendanceType.HOME_IN    -> AttendanceState.HomeCheckedIn(events.last())
+    // Sales mixes office punches into the same day; they say nothing about the field day.
+    val last = events.lastOrNull { it.type != AttendanceType.OFFICE_IN && it.type != AttendanceType.OFFICE_OUT }
+        ?: return AttendanceState.NoRecord
+    return when (last.type) {
+        AttendanceType.HOME_IN    -> AttendanceState.HomeCheckedIn(last)
         AttendanceType.HOME_OUT   -> AttendanceState.DayComplete
-        AttendanceType.SITE_IN    -> AttendanceState.SiteCheckedIn(events.last())
-        AttendanceType.SITE_OUT   -> AttendanceState.HomeCheckedIn(events.last())
-        AttendanceType.MARKET_IN  -> AttendanceState.MarketCheckedIn(events.last())
-        AttendanceType.MARKET_OUT -> AttendanceState.HomeCheckedIn(events.last())
+        AttendanceType.SITE_IN    -> AttendanceState.SiteCheckedIn(last)
+        AttendanceType.SITE_OUT   -> AttendanceState.HomeCheckedIn(last)
+        AttendanceType.MARKET_IN  -> AttendanceState.MarketCheckedIn(last)
+        AttendanceType.MARKET_OUT -> AttendanceState.HomeCheckedIn(last)
         else                      -> AttendanceState.NoRecord
     }
 }
@@ -178,8 +181,8 @@ fun eventsAreStale(events: List<AttendanceRecord>, today: String): Boolean =
  * places would let the warning drift from the behaviour it warns about.
  *
  * The two branches differ and must: operations act on the live [AttendanceState], while office
- * keys on the once-per-day home_in/home_out gates because [deriveAttendanceState] has no branch
- * for office_in/office_out and reports NoRecord mid-office-day. **Sales dispatches on the actual
+ * keys on the once-per-day home_in/home_out gates because [deriveAttendanceState] ignores
+ * office_in/office_out and so cannot describe an office day. **Sales dispatches on the actual
  * state, NOT the role** — it is hybrid, so the open day cannot be inferred from the role.
  */
 fun willLogoutCloseDay(

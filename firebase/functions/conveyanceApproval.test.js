@@ -4,7 +4,7 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { effectiveConveyanceAmount, isFrozenConveyance } = require("./conveyanceApproval");
+const { effectiveConveyanceAmount, isFrozenConveyance, dropRepeatHomeIns } = require("./conveyanceApproval");
 
 test("effectiveConveyanceAmount: pending contributes 0 (excluded from payroll until reviewed)", () => {
   assert.equal(effectiveConveyanceAmount({ status: "pending", conveyance: 250 }), 0);
@@ -49,4 +49,12 @@ test("isFrozenConveyance: legacy auto-computed doc (no status, no markedBy) is n
 
 test("isFrozenConveyance: no record at all is not frozen", () => {
   assert.equal(isFrozenConveyance(undefined), false);
+});
+
+test("dropRepeatHomeIns: only the day's first home_in survives", () => {
+  const types = ["home_in", "office_in", "office_out", "home_in", "site_in", "home_out"];
+  assert.deepEqual(
+    dropRepeatHomeIns(types.map((type) => ({ type }))).map((e) => e.type),
+    ["home_in", "office_in", "office_out", "site_in", "home_out"],
+  );
 });
