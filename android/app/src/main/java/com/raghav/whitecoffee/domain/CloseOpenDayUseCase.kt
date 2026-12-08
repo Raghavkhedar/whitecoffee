@@ -102,8 +102,8 @@ class CloseOpenDayUseCase @Inject constructor(
     /**
      * Office day: close the office session if one is open, then the commute.
      *
-     * Keys on the raw events rather than [AttendanceState] because `deriveAttendanceState` has
-     * no branch for office_in/office_out and reports `NoRecord` mid-office-day. The office phase
+     * Keys on the raw events rather than [AttendanceState] because `deriveAttendanceState`
+     * ignores office_in/office_out. The office phase
      * comes from the shared [deriveOfficeState] — this used to re-implement that check inline,
      * which is exactly the kind of second copy that lets the two answers drift.
      */

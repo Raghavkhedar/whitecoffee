@@ -32,6 +32,21 @@ class AttendanceRecordTest {
         assertEquals(AttendanceState.DayComplete, state)
     }
 
+    @Test fun `office punches do not make the field day look unstarted`() {
+        // Sales: Home In, office, then Site Visit. Reading NoRecord here asked for a second Home In.
+        listOf(AttendanceType.OFFICE_IN, AttendanceType.OFFICE_OUT).forEach { last ->
+            val state = deriveAttendanceState(listOf(event(AttendanceType.HOME_IN), event(last)))
+            assert(state is AttendanceState.HomeCheckedIn)
+        }
+    }
+
+    @Test fun `office punch during a site visit leaves the visit open`() {
+        val state = deriveAttendanceState(
+            listOf(event(AttendanceType.HOME_IN), event(AttendanceType.SITE_IN), event(AttendanceType.OFFICE_OUT))
+        )
+        assert(state is AttendanceState.SiteCheckedIn)
+    }
+
     // --- The bug we're fixing: once home_out has fired, the day must stay closed ---
     @Test fun `site_in recorded after home_out does not reopen the day`() {
         val state = deriveAttendanceState(
@@ -112,7 +127,7 @@ class AttendanceRecordTest {
     }
 
     @Test fun `office mid-day - logout would close the day`() {
-        // deriveAttendanceState has no office_in branch and reports NoRecord mid-office-day, so
+        // deriveAttendanceState ignores office punches, so
         // the office path must key on the home_in/home_out gates, not the state.
         val events = listOf(event(AttendanceType.HOME_IN), event(AttendanceType.OFFICE_IN))
         assertTrue(willLogoutCloseDay(AttendanceState.NoRecord, events, isOperations = false, isSales = false))
