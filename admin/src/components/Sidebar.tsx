@@ -2,8 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { signOut } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { erpSignOut } from '@/lib/erp';
 import { getAllLeaveRequests } from '@/lib/firestore';
 import { TABS, allowedPaths, type TabDef } from '@/lib/portalAccess';
 import { useAccess } from './AccessContext';
@@ -43,7 +42,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
 
   async function handleLogout() {
     try { sessionStorage.removeItem(POPUP_SESSION_KEY); } catch { /* private mode etc. — nothing to clear */ }
-    await signOut(auth);
+    await erpSignOut();
     router.replace('/login');
   }
 

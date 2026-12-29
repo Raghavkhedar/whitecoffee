@@ -1,27 +1,18 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { getAllUsers, updateUserProfile } from '@/lib/firestore';
+import { listAccess, setScreens, type PersonAccess } from '@/lib/erp';
 import { TABS } from '@/lib/portalAccess';
-import type { User } from '@/types';
-import { Avatar, RoleBadge } from '@/components/ui';
+import { Avatar } from '@/components/ui';
 
 // Matrix columns = every grantable (non-admin-only) tab.
 const GRANTABLE_TABS = TABS.filter(t => !t.adminOnly);
 const GRANTABLE_PATHS = GRANTABLE_TABS.map(t => t.path);
 const GRANTABLE_PATH_SET = new Set(GRANTABLE_PATHS);
 
-// office → operations, then alphabetical by name (admins are never rows).
-const ROLE_RANK: Record<string, number> = { office: 0, operations: 1 };
-function sortRows(a: User, b: User) {
-  const r = (ROLE_RANK[a.role] ?? 9) - (ROLE_RANK[b.role] ?? 9);
-  if (r !== 0) return r;
-  return (a.name ?? '').localeCompare(b.name ?? '');
-}
-
-// A row's current granted-set (from a user doc), pruned to real grantable paths.
-function grantsOf(u: User): Record<string, boolean> {
+// A row's current granted-set, pruned to real grantable paths.
+function grantsOf(u: PersonAccess): Record<string, boolean> {
   const g: Record<string, boolean> = {};
-  for (const p of u.tabAccess ?? []) if (GRANTABLE_PATH_SET.has(p)) g[p] = true;
+  for (const p of u.screens) if (GRANTABLE_PATH_SET.has(p)) g[p] = true;
   return g;
 }
 
@@ -30,7 +21,7 @@ function sameGrants(a: Record<string, boolean>, b: Record<string, boolean>) {
 }
 
 export default function AccessPage() {
-  const [users, setUsers]   = useState<User[]>([]);
+  const [users, setUsers]   = useState<PersonAccess[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]   = useState('');
   const [saving, setSaving] = useState(false);
@@ -43,11 +34,10 @@ export default function AccessPage() {
     setLoading(true);
     setError('');
     try {
-      const all = await getAllUsers(); // active only
-      const rows = all.filter(u => u.active !== false && u.role !== 'admin').sort(sortRows);
+      const rows = (await listAccess()).filter(u => !u.admin); // the ERP sorts by name
       setUsers(rows);
       const base: Record<string, Record<string, boolean>> = {};
-      for (const u of rows) base[u.id] = grantsOf(u);
+      for (const u of rows) base[u.public_id] = grantsOf(u);
       setOriginal(base);
       setDraft(structuredClone(base));
     } catch (e: unknown) {
@@ -62,7 +52,7 @@ export default function AccessPage() {
   const dirtyIds = useMemo(() => {
     const ids = new Set<string>();
     for (const u of users) {
-      if (!sameGrants(draft[u.id] ?? {}, original[u.id] ?? {})) ids.add(u.id);
+      if (!sameGrants(draft[u.public_id] ?? {}, original[u.public_id] ?? {})) ids.add(u.public_id);
     }
     return ids;
   }, [draft, original, users]);
@@ -97,9 +87,9 @@ export default function AccessPage() {
   function toggleCol(path: string) {
     setSavedMsg('');
     setDraft(d => {
-      const allOn = users.every(u => d[u.id]?.[path]);
+      const allOn = users.every(u => d[u.public_id]?.[path]);
       const next = { ...d };
-      for (const u of users) next[u.id] = { ...next[u.id], [path]: !allOn };
+      for (const u of users) next[u.public_id] = { ...next[u.public_id], [path]: !allOn };
       return next;
     });
   }
@@ -110,14 +100,14 @@ export default function AccessPage() {
     setError('');
     setSavedMsg('');
     try {
-      const changed = users.filter(u => dirtyIds.has(u.id));
+      const changed = users.filter(u => dirtyIds.has(u.public_id));
       for (const u of changed) {
-        const tabAccess = GRANTABLE_PATHS.filter(p => draft[u.id]?.[p]);
-        await updateUserProfile(u.id, { tabAccess });
+        const tabAccess = GRANTABLE_PATHS.filter(p => draft[u.public_id]?.[p]);
+        await setScreens(u.public_id, tabAccess);
       }
       // Commit the new baseline from the saved draft.
       const base: Record<string, Record<string, boolean>> = {};
-      for (const u of users) base[u.id] = { ...(draft[u.id] ?? {}) };
+      for (const u of users) base[u.public_id] = { ...(draft[u.public_id] ?? {}) };
       setOriginal(base);
       setSavedMsg(`Saved access for ${changed.length} employee${changed.length === 1 ? '' : 's'}.`);
     } catch (e: unknown) {
@@ -184,9 +174,9 @@ export default function AccessPage() {
               </thead>
               <tbody>
                 {users.map(u => {
-                  const isDirty = dirtyIds.has(u.id);
+                  const isDirty = dirtyIds.has(u.public_id);
                   return (
-                    <tr key={u.id} className="hover:bg-[#FBFAF8] transition-colors">
+                    <tr key={u.public_id} className="hover:bg-[#FBFAF8] transition-colors">
                       <td className={`sticky left-0 z-10 px-4 py-2 border-b border-[#F4F2EF] ${isDirty ? 'bg-[#FDF7F0]' : 'bg-white'}`}>
                         <div className="flex items-center gap-2.5">
                           <Avatar name={u.name} size={30} />
@@ -196,8 +186,8 @@ export default function AccessPage() {
                               {isDirty && <span className="w-1.5 h-1.5 rounded-full bg-[#E0862E] flex-shrink-0" title="Unsaved changes" />}
                             </div>
                             <div className="flex items-center gap-1.5 mt-0.5">
-                              <RoleBadge role={u.role} />
-                              <button className="text-[10.5px] text-primary hover:underline" onClick={() => toggleRow(u.id)} title="Toggle all tabs for this employee">
+                              <span className="font-mono text-[11px] text-[#9A938C]">{u.employee_code}</span>
+                              <button className="text-[10.5px] text-primary hover:underline" onClick={() => toggleRow(u.public_id)} title="Toggle all tabs for this employee">
                                 all
                               </button>
                             </div>
@@ -209,8 +199,8 @@ export default function AccessPage() {
                           <input
                             type="checkbox"
                             className="w-4 h-4 cursor-pointer accent-primary"
-                            checked={!!draft[u.id]?.[tab.path]}
-                            onChange={e => setCell(u.id, tab.path, e.target.checked)}
+                            checked={!!draft[u.public_id]?.[tab.path]}
+                            onChange={e => setCell(u.public_id, tab.path, e.target.checked)}
                             aria-label={`${u.name} — ${tab.label}`}
                           />
                         </td>

@@ -1,0 +1,97 @@
+// The ERP decides who may use which screen (ERP DECISIONS 233, 234). Its API is on this same address
+// (`/api/v1/`, passed through by the server). The access token lives in memory only; a reload gets a new
+// one from the ERP that frames us, or from the ERP's httpOnly refresh cookie.
+import { signInWithCustomToken, signOut } from 'firebase/auth';
+import { auth } from './firebase';
+import { ERP } from './config';
+
+export interface Mine { admin: boolean; screens: string[] }
+export interface PersonAccess extends Mine { public_id: string; name: string; employee_code: string }
+
+export class ErpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+let access = '';
+let company = '';
+
+// Framed inside the ERP: whoever is signed in there is signed in here.
+function askErp(): Promise<string> {
+  if (window.parent === window) return Promise.resolve('');
+  return new Promise(resolve => {
+    const done = (token: string) => { window.removeEventListener('message', receive); clearTimeout(timer); resolve(token); };
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== ERP || event.source !== window.parent || event.data?.type !== 'wc-session') return;
+      done(event.data.access);
+    };
+    const timer = setTimeout(() => done(''), 3000);
+    window.addEventListener('message', receive);
+    window.parent.postMessage({ type: 'wc-need-session' }, ERP);
+  });
+}
+
+async function renew(): Promise<boolean> {
+  access = await askErp();
+  if (!access) {
+    const res = await fetch('/api/v1/auth/refresh/', { method: 'POST', credentials: 'same-origin' });
+    access = res.ok ? (await res.json()).access : '';
+  }
+  return !!access;
+}
+
+async function call<T>(path: string, init: RequestInit = {}, again = true): Promise<T> {
+  const res = await fetch(`/api/v1/${path}`, {
+    ...init,
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(access ? { Authorization: `Bearer ${access}` } : {}),
+      ...(company ? { 'X-Company-Id': company } : {}),
+    },
+  });
+  if (res.status === 401 && again && !path.startsWith('auth/login') && (await renew())) return call<T>(path, init, false);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ErpError(res.status, body?.error?.message ?? 'The ERP did not answer.');
+  return body as T;
+}
+
+export async function erpLogin(email: string, password: string): Promise<void> {
+  access = (await call<{ access: string }>('auth/login/', { method: 'POST', body: JSON.stringify({ email, password }) })).access;
+}
+
+/**
+ * Sign in from the ERP session: this account's screens, and the Firebase sign-in the data still needs
+ * until it moves to the ERP. Throws when there is no ERP session or no way into the panel.
+ */
+export async function erpSession(): Promise<{ uid: string; mine: Mine }> {
+  if (window.parent !== window || !access) {
+    if (!(await renew())) throw new ErpError(401, 'Sign in with your ERP email and password.');
+  }
+  const me = await call<{ companies: { public_id: string; grants: Record<string, string> }[] }>('auth/me/');
+  company = me.companies.find(c => c.grants.whitecoffee)?.public_id ?? '';
+  if (!company) throw new ErpError(403, 'This ERP account has no access to WhiteCoffee.');
+  const mine = await call<Mine>('whitecoffee/me/');
+  const { token } = await call<{ token: string }>('whitecoffee/token/', { method: 'POST' });
+  const { user } = await signInWithCustomToken(auth, token);
+  return { uid: user.uid, mine };
+}
+
+export async function erpSignOut(): Promise<void> {
+  await call('auth/logout/', { method: 'POST' }).catch(() => {});
+  access = '';
+  company = '';
+  await signOut(auth);
+}
+
+export async function listAccess(): Promise<PersonAccess[]> {
+  const rows: PersonAccess[] = [];
+  for (let page = 1; ; page++) {
+    const data = await call<{ next: string | null; results: PersonAccess[] }>(`whitecoffee/access/?page=${page}&page_size=100`);
+    rows.push(...data.results);
+    if (!data.next) return rows;
+  }
+}
+
+export async function setScreens(personId: string, screens: string[]): Promise<void> {
+  await call(`whitecoffee/access/${personId}/`, { method: 'PUT', body: JSON.stringify({ screens }) });
+}
