@@ -18,7 +18,7 @@ export default function LeaveCalendarPage() {
   // the month on screen, and the picked day's if another month is being looked at
   const picked = selected.slice(0, 7);
   useEffect(() => {
-    for (const m of new Set([month, picked])) {
+    for (const m of month === picked ? [month] : [month, picked]) {
       if (months[m]) continue;
       leaveCalendar(m)
         .then(rows => { setError(''); setMonths(all => ({ ...all, [m]: rows })); })
