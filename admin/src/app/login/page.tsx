@@ -6,14 +6,13 @@ import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { hasPortalAccess, landingPath } from '@/lib/portalAccess';
 import { resolveLoginEmail } from '@/lib/constants';
+import { ERP } from '@/lib/config';
 import type { User } from '@/types';
 
 // ⚠️ There is deliberately NO "Forgot password?" here, and adding one is not a small
 // change. Passwords are set in exactly one place — an admin on the /users page — because
 // staff sign in as `<empId>@whitecoffee.internal`, a login key with no mailbox behind it,
 // so a self-service reset has nowhere to send the link. See docs/password-policy.md.
-const ERP = 'https://erp.senkenindia.in';
-
 export default function LoginPage() {
   const router = useRouter();
   // Whatever was typed — an employee ID or a full email. resolveLoginEmail() decides.

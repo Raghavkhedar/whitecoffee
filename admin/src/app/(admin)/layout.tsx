@@ -1,13 +1,14 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import Sidebar from '@/components/Sidebar';
 import Header from '@/components/Header';
 import { AccessProvider } from '@/components/AccessContext';
 import { hasPortalAccess, canAccess, landingPath } from '@/lib/portalAccess';
+import { ERP } from '@/lib/config';
 import type { User } from '@/types';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -33,6 +34,19 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     });
     return unsub;
   }, [router]);
+
+  // Framed inside the ERP, the ERP's account wins over whoever signed in here before (also on a shared
+  // computer). Signing in as the same login again changes nothing on screen.
+  useEffect(() => {
+    if (window.parent === window) return;
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== ERP || event.source !== window.parent || event.data?.type !== 'wc-token') return;
+      signInWithCustomToken(auth, event.data.token).catch(() => auth.signOut());
+    };
+    window.addEventListener('message', receive);
+    window.parent.postMessage({ type: 'wc-need-token' }, ERP);
+    return () => window.removeEventListener('message', receive);
+  }, []);
 
   // Central per-tab URL guard: a user who reaches a tab they lack — a hand-typed URL,
   // or the default /dashboard for a tagged manager — is redirected to their first
