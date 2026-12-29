@@ -1,11 +1,12 @@
 'use client';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithCustomToken, signInWithEmailAndPassword } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { hasPortalAccess, landingPath } from '@/lib/portalAccess';
 import { resolveLoginEmail } from '@/lib/constants';
+import { ERP } from '@/lib/config';
 import type { User } from '@/types';
 
 // ⚠️ There is deliberately NO "Forgot password?" here, and adding one is not a small
@@ -20,6 +21,39 @@ export default function LoginPage() {
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
 
+  async function enter(uid: string) {
+    const userDoc = await getDoc(doc(db, 'users', uid));
+    // Admins and tagged portal staff (e.g. attendance managers) may enter; everyone
+    // else is denied. Send them to the first tab their access allows.
+    const u = userDoc.exists() ? ({ id: userDoc.id, ...userDoc.data() } as User) : null;
+    if (!u || !hasPortalAccess(u)) {
+      await auth.signOut();
+      setError('Access denied. This portal is for admins and tagged staff only.');
+      return;
+    }
+    router.replace(landingPath(u));
+  }
+
+  // Framed inside the ERP: ask it to vouch for whoever is signed in there. If it has no login for them
+  // nothing comes back and the form below is used as always.
+  useEffect(() => {
+    if (window.parent === window) return;
+    const receive = async (event: MessageEvent) => {
+      if (event.origin !== ERP || event.source !== window.parent || event.data?.type !== 'wc-token') return;
+      try {
+        const result = await signInWithCustomToken(auth, event.data.token);
+        await enter(result.user.uid);
+      } catch {
+        setError('The ERP sign-in did not work. Sign in here instead.');
+      }
+    };
+    window.addEventListener('message', receive);
+    window.parent.postMessage({ type: 'wc-need-token' }, ERP);
+    return () => window.removeEventListener('message', receive);
+    // once per visit to this page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError('');
@@ -27,16 +61,7 @@ export default function LoginPage() {
     try {
       // Same resolution the Android app uses, so one identifier works on both.
       const result = await signInWithEmailAndPassword(auth, resolveLoginEmail(identifier), password);
-      const userDoc = await getDoc(doc(db, 'users', result.user.uid));
-      // Admins and tagged portal staff (e.g. attendance managers) may enter; everyone
-      // else is denied. Send them to the first tab their access allows.
-      const u = userDoc.exists() ? ({ id: userDoc.id, ...userDoc.data() } as User) : null;
-      if (!u || !hasPortalAccess(u)) {
-        await auth.signOut();
-        setError('Access denied. This portal is for admins and tagged staff only.');
-        return;
-      }
-      router.replace(landingPath(u));
+      await enter(result.user.uid);
     } catch {
       // Firebase's email-enumeration protection returns one generic error for both a
       // wrong password and an account that does not exist, so this message must cover
