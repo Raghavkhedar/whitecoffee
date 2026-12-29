@@ -60,13 +60,11 @@ eq('still cannot access /users', canAccess(strayAcc, '/users'), false);
 eq('still cannot access /access', canAccess(strayAcc, '/access'), false);
 
 console.log('Config integrity:');
-// /audit is admin-only because firestore.rules grants audit_log reads to admin ONLY —
-// entries carry full document snapshots including pay. If this list and the rules ever
-// disagree, a manager gets a tab that renders nothing.
-eq('exactly 5 admin-only tabs', TABS.filter(t => t.adminOnly).map(t => t.path),
-  ['/dashboard', '/users', '/access', '/daily-activity', '/audit']);
+eq('exactly 4 admin-only tabs', TABS.filter(t => t.adminOnly).map(t => t.path),
+  ['/dashboard', '/users', '/access', '/daily-activity']);
 eq('11 grantable tabs', GRANTABLE.length, 11);
-eq('/audit is never grantable', GRANTABLE.includes('/audit'), false);
+// changes are read in the ERP's own Audit module (ERP DECISIONS 237)
+eq('there is no audit tab', TABS.some(t => t.path === '/audit'), false);
 
 // The ERP's answer replaces the Firestore record's (ERP DECISIONS 234).
 const ticked = withErpAccess({ role: 'admin' as const, tabAccess: [] }, { admin: false, screens: ['/leaves'] });

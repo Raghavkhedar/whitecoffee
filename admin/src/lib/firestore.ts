@@ -17,7 +17,7 @@ import { pendingOtDayCount } from './otAggregate';
 import { holidayEditError } from './holidayGuard';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
-import type { User, LeaveRequest, AttendanceRecord, SentNotification, AttendanceStatus, RegularizationRequest, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, AuditEntry, WoLedgerEntry } from '@/types';
+import type { User, LeaveRequest, AttendanceRecord, SentNotification, AttendanceStatus, RegularizationRequest, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
 
 // ── Write attribution ─────────────────────────────────────────────────────
 //
@@ -734,20 +734,6 @@ function assertNotRestDay(date: string, holidays: Set<string> = new Set()): void
   throw new Error(`Cannot write attendance status for ${date}: it is ${kind}, an immutable rest day.`);
 }
 
-// month is 1-indexed (1 = January)
-export async function getAttendanceStatusForMonth(year: number, month: number): Promise<AttendanceStatus[]> {
-  const monthStr  = `${year}-${String(month).padStart(2, '0')}`;
-  const startDate = `${monthStr}-01`;
-  const endDate   = `${monthStr}-31`; // safe upper bound for any month
-  const q = query(
-    collectionGroup(db, 'attendance_status'),
-    where('date', '>=', startDate),
-    where('date', '<=', endDate)
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceStatus));
-}
-
 export async function setAttendanceStatus(
   userId: string,
   date: string,
@@ -768,7 +754,7 @@ export async function setAttendanceStatus(
 // WO is illegal on a rest day (Protocol 1) — a rest day already carries no obligation, so a WO
 // there is meaningless; setAttendanceStatus's guard throws before any such write reaches
 // Firestore, and this whole batch never gets built in that case.
-export async function markWo(user: User, date: string, holidays: Set<string> = new Set()): Promise<void> {
+export async function markWo(user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>, date: string, holidays: Set<string> = new Set()): Promise<void> {
   assertNotRestDay(date, holidays);
   const batch = writeBatch(db);
   batch.set(
@@ -894,20 +880,6 @@ export async function getAttendanceStatusForDateRange(start: string, end: string
 }
 
 // ── Planned Hours (operations shift windows) ──────────────────────────────
-
-// month is 1-indexed (1 = January)
-export async function getPlannedHoursForMonth(year: number, month: number): Promise<PlannedHours[]> {
-  const monthStr  = `${year}-${String(month).padStart(2, '0')}`;
-  const startDate = `${monthStr}-01`;
-  const endDate   = `${monthStr}-31`; // safe upper bound for any month
-  const q = query(
-    collectionGroup(db, 'planned_hours'),
-    where('date', '>=', startDate),
-    where('date', '<=', endDate)
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as PlannedHours));
-}
 
 export async function getPlannedHoursForDateRange(start: string, end: string): Promise<PlannedHours[]> {
   const q = query(
@@ -1170,18 +1142,6 @@ export async function unlockSpecialAllowance(userId: string, month: string): Pro
 // is evaluated (no penalty, excluded from working days) — it now gets an explicit
 // "Holiday" attendance_status doc (see computeDailyAttendanceStatus) instead of no doc at all.
 
-// month is 1-indexed (1 = January)
-export async function getHolidaysForMonth(year: number, month: number): Promise<Holiday[]> {
-  const monthStr  = `${year}-${String(month).padStart(2, '0')}`;
-  const q = query(
-    collection(db, 'holidays'),
-    where('date', '>=', `${monthStr}-01`),
-    where('date', '<=', `${monthStr}-31`), // safe upper bound for any month
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as Holiday));
-}
-
 export async function getHolidaysForDateRange(start: string, end: string): Promise<Holiday[]> {
   const q = query(
     collection(db, 'holidays'),
@@ -1329,23 +1289,3 @@ export async function getDashboardStats() {
 
 // ── Audit log ─────────────────────────────────────────────────────────────
 
-/**
- * Recent audit entries, newest first.
- *
- * Deliberately filters ONLY on `atMillis` — the same field it orders by — so Firestore
- * needs no composite index. Collection/user/actor narrowing is done in the page, on an
- * already-bounded result set. Adding a `where` on another field here would require a new
- * index and the page would silently fail until someone created it.
- *
- * Admin-only: firestore.rules restricts audit_log reads to admins.
- */
-export async function getAuditLog(fromMillis: number, toMillis: number, max = 500): Promise<AuditEntry[]> {
-  const snap = await getDocs(query(
-    collection(db, 'audit_log'),
-    where('atMillis', '>=', fromMillis),
-    where('atMillis', '<=', toMillis),
-    orderBy('atMillis', 'desc'),
-    limit(max),
-  ));
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as AuditEntry));
-}

@@ -95,6 +95,17 @@ export async function leaveCalendar(month: string): Promise<CalendarLeave[]> {
   }
 }
 
+export interface AttendanceMonth {
+  people: { uid: string; name: string; employee_code: string; role: string; pl_balance: string | null }[];
+  statuses: { uid: string; date: string; status: string }[];
+  planned: { uid: string; date: string; start: string; end: string; declared_ot_minutes: number }[];
+  holidays: { date: string; title: string; description: string }[];
+}
+export interface Punch { uid: string; type: string; at: number | null; place: string; auto_logout: boolean; flags: string[] }
+
+export const attendanceMonth = (month: string) => call<AttendanceMonth>(`whitecoffee/attendance/month/?month=${month}`);
+export const attendanceDay = (date: string) => call<Punch[]>(`whitecoffee/attendance/day/?date=${date}`);
+
 export async function listAccess(): Promise<PersonAccess[]> {
   const rows: PersonAccess[] = [];
   for (let page = 1; ; page++) {

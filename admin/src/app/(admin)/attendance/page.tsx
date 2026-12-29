@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { getAllUsers, getAttendanceForDate, getAttendanceStatusForMonth, getPlannedHoursForMonth, setPlannedHours, getHolidaysForMonth, setHoliday, deleteHoliday, isRestDay, markWo as fsMarkWo, clearWo as fsClearWo } from '@/lib/firestore';
-import type { User, AttendanceRecord, AttendanceStatus, PlannedHours, Holiday } from '@/types';
+import { setPlannedHours, setHoliday, deleteHoliday, isRestDay, markWo as fsMarkWo, clearWo as fsClearWo } from '@/lib/firestore';
+import { attendanceDay, attendanceMonth } from '@/lib/erp';
+import type { User, AttendanceStatus, PlannedHours, Holiday } from '@/types';
 import { RoleBadge, StatusBadge } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
@@ -30,19 +31,40 @@ function hhmmToMinutes(s: string | undefined, fallback: number): number {
   return Number.isNaN(h) || Number.isNaN(m) ? fallback : h * 60 + m;
 }
 
-type Visit = { in?: AttendanceRecord; out?: AttendanceRecord };
+/** A person as this screen needs them; `id` is their WhiteCoffee uid, which the changes below still write to. */
+type Person = Pick<User, 'id' | 'name' | 'employeeId' | 'role'> & { plBalance?: number };
+
+/** A punch from the ERP. */
+type Punch = {
+  userId: string;
+  type: string;
+  timestamp?: { seconds: number; toDate: () => Date };
+  place: string;
+  autoLogout: boolean;
+  flags: string[];
+};
+
+// Why a punch is doubted: the server's checks (functions/punchIntegrity.js).
+const FLAG_LABEL: Record<string, string> = {
+  mock_location: 'Mock location',
+  date_mismatch: 'Date corrected',
+  delayed_sync: 'Synced late',
+  future_timestamp: 'Future-dated',
+};
+
+type Visit = { in?: Punch; out?: Punch };
 
 // Pair check-ins with check-outs chronologically so a visit's "out" is always the
 // next out *after* its "in" — never matched by list position (which broke when the
 // counts/order of in/out events didn't alternate cleanly, e.g. auto-logouts or
 // mixed site+market visits). Event types come from the role's capabilities: ops spans
 // site+market, office uses office_in/out, sales (hybrid) pairs across all of them.
-function buildVisits(events: AttendanceRecord[], role: string): Visit[] {
-  const ts    = (e: AttendanceRecord) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
+function buildVisits(events: Punch[], role: string): Visit[] {
+  const ts    = (e: Punch) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
   const inTypes  = new Set<string>(attendanceInTypes(role));
   const outTypes = new Set<string>(attendanceOutTypes(role));
-  const isIn  = (e: AttendanceRecord) => inTypes.has(e.type);
-  const isOut = (e: AttendanceRecord) => outTypes.has(e.type);
+  const isIn  = (e: Punch) => inTypes.has(e.type);
+  const isOut = (e: Punch) => outTypes.has(e.type);
   const ordered = events.filter(e => isIn(e) || isOut(e)).sort((a, b) => ts(a) - ts(b));
   const visits: Visit[] = [];
   let current: Visit | null = null;
@@ -63,8 +85,7 @@ function buildVisits(events: AttendanceRecord[], role: string): Visit[] {
 }
 
 function visitLocation(v: Visit): string {
-  return v.in?.siteName || v.in?.marketName || v.in?.locationName
-    || v.out?.siteName || v.out?.marketName || v.out?.locationName || '';
+  return v.in?.place || v.out?.place || '';
 }
 
 function VisitCell({ visit }: { visit?: Visit | null }) {
@@ -78,6 +99,9 @@ function VisitCell({ visit }: { visit?: Visit | null }) {
       {visit.out?.autoLogout && (
         <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 border border-rose-200 font-medium">auto</span>
       )}
+      {[...(visit.in?.flags ?? []), ...(visit.out?.flags ?? [])].filter((f, i, all) => all.indexOf(f) === i).map(f => (
+        <span key={f} className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">{FLAG_LABEL[f] ?? f}</span>
+      ))}
       {loc && <div className="text-[10px] text-text-secondary/70 mt-0.5">{loc}</div>}
     </div>
   );
@@ -90,7 +114,7 @@ function VisitCell({ visit }: { visit?: Visit | null }) {
 // Sales: hybrid — first/last across office+site+market, scored against the fixed window.
 function deriveStatus(
   role: string,
-  userEvents: AttendanceRecord[],
+  userEvents: Punch[],
   date: string,
   planned?: PlannedHours,
   isHoliday?: boolean,
@@ -102,13 +126,13 @@ function deriveStatus(
 
   const fixedWindow = usesFixedWindow(role);
 
-  const ts = (e: AttendanceRecord) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
+  const ts = (e: Punch) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
   // Event types per role — ops spans site+market, office uses office_in/out, and sales
   // (hybrid) counts all three so a site-visit day is not misread as Absent.
   const inTypes  = new Set<string>(attendanceInTypes(role));
   const outTypes = new Set<string>(attendanceOutTypes(role));
-  const isIn  = (e: AttendanceRecord) => inTypes.has(e.type);
-  const isOut = (e: AttendanceRecord) => outTypes.has(e.type);
+  const isIn  = (e: Punch) => inTypes.has(e.type);
+  const isOut = (e: Punch) => outTypes.has(e.type);
   const checkIns  = userEvents.filter(isIn).sort((a, b) => ts(a) - ts(b));
   const checkOuts = userEvents.filter(isOut).sort((a, b) => ts(a) - ts(b));
   const worked = checkIns.length > 0 || checkOuts.length > 0;
@@ -152,14 +176,14 @@ export default function AttendancePage() {
     return new Date(t.getFullYear(), t.getMonth(), 1);
   });
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [users, setUsers]               = useState<User[]>([]);
+  const [users, setUsers]               = useState<Person[]>([]);
   // date → userId → AttendanceStatus
   const [statusByDate, setStatusByDate] = useState<Map<string, Map<string, AttendanceStatus>>>(new Map());
   // date → userId → PlannedHours (operations shift windows)
   const [plannedByDate, setPlannedByDate] = useState<Map<string, Map<string, PlannedHours>>>(new Map());
   // date → Holiday (company-wide)
   const [holidaysByDate, setHolidaysByDate] = useState<Map<string, Holiday>>(new Map());
-  const [selectedEvents, setSelectedEvents] = useState<AttendanceRecord[]>([]);
+  const [selectedEvents, setSelectedEvents] = useState<Punch[]>([]);
   const [loading, setLoading]           = useState(true);
   const [eventsLoading, setEventsLoading] = useState(false);
   const [saving, setSaving]             = useState<Record<string, boolean>>({});
@@ -180,47 +204,31 @@ export default function AttendancePage() {
 
   const loadMonthData = useCallback(async () => {
     setLoading(true);
+    setSaveError('');
     try {
-      const fetchedUsers = await getAllUsers();
-      setUsers(fetchedUsers);
-    } catch (err) {
-      console.error('Failed to load users', err);
-    }
+      const data = await attendanceMonth(toDateStr(year, month, 1).slice(0, 7));
+      setUsers(data.people.map(p => ({
+        id: p.uid, name: p.name, employeeId: p.employee_code, role: p.role as User['role'],
+        plBalance: p.pl_balance === null ? undefined : Number(p.pl_balance),
+      })));
 
-    try {
-      const statuses = await getAttendanceStatusForMonth(year, month + 1);
-      const map = new Map<string, Map<string, AttendanceStatus>>();
-      statuses.forEach(s => {
-        if (!map.has(s.date)) map.set(s.date, new Map());
-        map.get(s.date)!.set(s.userId, s);
+      const statuses = new Map<string, Map<string, AttendanceStatus>>();
+      data.statuses.forEach(s => {
+        if (!statuses.has(s.date)) statuses.set(s.date, new Map());
+        statuses.get(s.date)!.set(s.uid, { id: s.date, date: s.date, userId: s.uid, userName: '', employeeId: '', role: '', status: s.status as AttendanceStatus['status'], markedBy: 'auto' });
       });
-      setStatusByDate(map);
-    } catch (err) {
-      // attendance_status collection may be empty on first load — not an error
-      console.warn('Could not load attendance status (may be empty):', err);
-    }
+      setStatusByDate(statuses);
 
-    try {
-      const planned = await getPlannedHoursForMonth(year, month + 1);
-      const map = new Map<string, Map<string, PlannedHours>>();
-      planned.forEach(p => {
-        if (!map.has(p.date)) map.set(p.date, new Map());
-        map.get(p.date)!.set(p.userId, p);
+      const planned = new Map<string, Map<string, PlannedHours>>();
+      data.planned.forEach(p => {
+        if (!planned.has(p.date)) planned.set(p.date, new Map());
+        planned.get(p.date)!.set(p.uid, { id: p.date, userId: p.uid, date: p.date, startTime: p.start, endTime: p.end, declaredOtMins: p.declared_ot_minutes });
       });
-      setPlannedByDate(map);
+      setPlannedByDate(planned);
+      setHolidaysByDate(new Map(data.holidays.map(h => [h.date, { id: h.date, ...h }])));
     } catch (err) {
-      // planned_hours collection may be empty on first load — not an error
-      console.warn('Could not load planned hours (may be empty):', err);
+      setSaveError(`Could not load attendance. ${err instanceof Error ? err.message : ''}`);
     }
-
-    try {
-      const holidays = await getHolidaysForMonth(year, month + 1);
-      setHolidaysByDate(new Map(holidays.map(h => [h.date, h])));
-    } catch (err) {
-      // holidays collection may be empty on first load — not an error
-      console.warn('Could not load holidays (may be empty):', err);
-    }
-
     setLoading(false);
   }, [year, month]);
 
@@ -232,9 +240,12 @@ export default function AttendancePage() {
     setEventsLoading(true);
     setHolidayForm(null);   // collapse the holiday editor when switching days
     setHolidayError('');
-    getAttendanceForDate(selectedDate)
-      .then(setSelectedEvents)
-      .catch(console.error)
+    attendanceDay(selectedDate)
+      .then(rows => setSelectedEvents(rows.map(p => ({
+        userId: p.uid, type: p.type, place: p.place, autoLogout: p.auto_logout, flags: p.flags,
+        timestamp: p.at === null ? undefined : { seconds: p.at, toDate: () => new Date(p.at! * 1000) },
+      }))))
+      .catch(err => { setSelectedEvents([]); setSaveError(`Could not load the day's punches. ${err instanceof Error ? err.message : ''}`); })
       .finally(() => setEventsLoading(false));
   }, [selectedDate]);
 
@@ -264,7 +275,7 @@ export default function AttendancePage() {
     return { present, halfDay, sl, slnf, absent, leave };
   }
 
-  function handlePlannedChange(user: User, date: string, field: 'start' | 'end' | 'ot', value: string) {
+  function handlePlannedChange(user: Person, date: string, field: 'start' | 'end' | 'ot', value: string) {
     const key      = `${user.id}__${date}`;
     const current  = plannedByDate.get(date)?.get(user.id);
     const startTime = field === 'start' ? value : (current?.startTime || '');
@@ -328,7 +339,7 @@ export default function AttendancePage() {
   // status doc the nightly function won't overwrite; clearing removes it so it recomputes.
   // Passes the loaded month's holiday set so setAttendanceStatus's rest-day guard
   // (Protocol 1) also catches a weekday holiday client-side, not just a Sunday.
-  async function markWo(user: User, date: string) {
+  async function markWo(user: Person, date: string) {
     const key = `${user.id}__${date}`;
     setSaving(prev => ({ ...prev, [key]: true }));
     setSaveError('');
@@ -456,7 +467,7 @@ export default function AttendancePage() {
   });
 
   function exportXlsx() {
-    const tsOf = (e: AttendanceRecord) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
+    const tsOf = (e: Punch) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
     const list = [...users]
       .filter(u => !employeeFilter || u.id === employeeFilter)
       .sort((a, b) => {
