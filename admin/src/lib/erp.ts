@@ -83,6 +83,18 @@ export async function erpSignOut(): Promise<void> {
   await signOut(auth);
 }
 
+export interface CalendarLeave { name: string; employee_code: string; role: string; leave_type: string; dates: string[] }
+
+/** Approved leave with a day off in the month (yyyy-MM). */
+export async function leaveCalendar(month: string): Promise<CalendarLeave[]> {
+  const rows: CalendarLeave[] = [];
+  for (let page = 1; ; page++) {
+    const data = await call<{ next: string | null; results: CalendarLeave[] }>(`whitecoffee/leave-calendar/?month=${month}&page=${page}&page_size=100`);
+    rows.push(...data.results);
+    if (!data.next) return rows;
+  }
+}
+
 export async function listAccess(): Promise<PersonAccess[]> {
   const rows: PersonAccess[] = [];
   for (let page = 1; ; page++) {

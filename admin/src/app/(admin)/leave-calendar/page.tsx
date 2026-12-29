@@ -1,9 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { getAllLeaveRequests, getAllUsers } from '@/lib/firestore';
-import { effectiveGrantedDates } from '@/lib/leaveDates';
+import { leaveCalendar, type CalendarLeave } from '@/lib/erp';
 import { istTodayStr } from '@/lib/date';
-import type { LeaveRequest, User } from '@/types';
 
 // "Department" has no backing field, so people are grouped by role.
 const ROLES = ['admin', 'office', 'operations', 'sales'] as const;
@@ -13,27 +11,28 @@ export default function LeaveCalendarPage() {
   const today = istTodayStr();
   const [month, setMonth] = useState(today.slice(0, 7)); // yyyy-MM
   const [selected, setSelected] = useState(today);
-  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
-  const [roleOf, setRoleOf] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+  // one month's leave each, as fetched from the ERP
+  const [months, setMonths] = useState<Record<string, CalendarLeave[]>>({});
   const [error, setError] = useState('');
 
+  // the month on screen, and the picked day's if another month is being looked at
+  const picked = selected.slice(0, 7);
   useEffect(() => {
-    Promise.all([getAllLeaveRequests('approved'), getAllUsers(true)])
-      .then(([l, users]: [LeaveRequest[], User[]]) => {
-        setLeaves(l);
-        setRoleOf(Object.fromEntries(users.map(u => [u.id, u.role])));
-      })
-      .catch(e => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false));
-  }, []);
+    for (const m of new Set([month, picked])) {
+      if (months[m]) continue;
+      leaveCalendar(m)
+        .then(rows => { setError(''); setMonths(all => ({ ...all, [m]: rows })); })
+        .catch(e => setError(e instanceof Error ? e.message : String(e)));
+    }
+  }, [month, picked, months]);
+  const loading = !error && !(months[month] && months[picked]);
 
-  // date → leaves covering it (granted minus cancelled)
+  // date → leaves covering it (the ERP sends only granted, uncancelled days)
   const byDate = useMemo(() => {
-    const m: Record<string, LeaveRequest[]> = {};
-    for (const l of leaves) for (const d of effectiveGrantedDates(l)) (m[d] ||= []).push(l);
+    const m: Record<string, CalendarLeave[]> = {};
+    for (const rows of Object.values(months)) for (const l of rows) for (const d of l.dates) (m[d] ||= []).push(l);
     return m;
-  }, [leaves]);
+  }, [months]);
 
   const [y, mo] = month.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
@@ -46,8 +45,8 @@ export default function LeaveCalendarPage() {
   }
 
   const onLeave = byDate[selected] ?? [];
-  const groups = ROLES.map(r => ({ role: r, people: onLeave.filter(l => roleOf[l.userId] === r) }));
-  const other = onLeave.filter(l => !ROLES.includes(roleOf[l.userId] as typeof ROLES[number]));
+  const groups = ROLES.map(r => ({ role: r, people: onLeave.filter(l => l.role === r) }));
+  const other = onLeave.filter(l => !ROLES.includes(l.role as typeof ROLES[number]));
   if (other.length) groups.push({ role: 'other' as never, people: other });
 
   return (
@@ -85,8 +84,8 @@ export default function LeaveCalendarPage() {
                 <div className="label capitalize">{g.role} ({g.people.length})</div>
                 <ul className="text-sm">
                   {g.people.map(l => (
-                    <li key={l.id ?? `${l.userId}-${l.fromDate}`} className="py-1 border-b border-border-custom">
-                      {l.userName} <span className="text-text-secondary">· {l.employeeId} · {l.leaveType}</span>
+                    <li key={`${l.employee_code}-${l.dates[0]}-${l.leave_type}`} className="py-1 border-b border-border-custom">
+                      {l.name} <span className="text-text-secondary">· {l.employee_code} · {l.leave_type}</span>
                     </li>
                   ))}
                 </ul>
