@@ -639,21 +639,6 @@ export async function restoreAttendanceToEvent(
   return removed.length;
 }
 
-// All punch corrections made for a given date, across every employee (Daily Activity
-// history). Mirrors getAttendanceForDate: collectionGroup scan + client-side date
-// filter (no composite index needed). Newest first.
-export async function getAttendanceCorrectionsForDate(date: string): Promise<AttendanceCorrection[]> {
-  const snap = await getDocs(collectionGroup(db, 'attendance_corrections'));
-  return snap.docs
-    .map(d => ({ id: d.id, ...d.data() } as AttendanceCorrection))
-    .filter(c => c.date === date)
-    .sort((a, b) => {
-      const ta = (a.correctedAt as unknown as { seconds: number })?.seconds ?? 0;
-      const tb = (b.correctedAt as unknown as { seconds: number })?.seconds ?? 0;
-      return tb - ta;
-    });
-}
-
 // ── Notifications ─────────────────────────────────────────────────────────
 
 /**
@@ -1253,38 +1238,6 @@ export async function rejectConveyance(
     doc(db, 'conveyance', docId),
     stamped({ status: 'rejected', approvedBy: approverName, approverComment: comment, reviewedAt: Timestamp.now() }),
   );
-}
-
-// ── Dashboard Stats ───────────────────────────────────────────────────────
-
-export async function getDashboardStats() {
-  const today = istTodayStr();
-  const [usersSnap, sitesSnap, leavesSnap, regsSnap, attendanceSnap] = await Promise.all([
-    getDocs(collection(db, 'users')),
-    getDocs(collection(db, 'sites')),
-    getDocs(collectionGroup(db, 'leave_requests')),
-    getDocs(collectionGroup(db, 'regularization_requests')),
-    getDocs(collectionGroup(db, 'attendance')),
-  ]);
-  const activeEmployees = usersSnap.docs.filter(d => {
-    const u = d.data();
-    return u.role !== 'admin' && u.active !== false;
-  });
-  const pendingLeaveDocs = leavesSnap.docs.filter(d => d.data().status === 'pending');
-  const pendingRegDocs   = regsSnap.docs.filter(d => d.data().status === 'pending');
-  // Oldest pending action across both queues (leaves + regularizations), by submittedAt.
-  const earliestPendingSeconds = [...pendingLeaveDocs, ...pendingRegDocs]
-    .map(d => (d.data().submittedAt as { seconds?: number } | undefined)?.seconds)
-    .filter((s): s is number => typeof s === 'number')
-    .reduce<number | null>((min, s) => (min === null || s < min ? s : min), null);
-  return {
-    totalUsers:    activeEmployees.length,
-    totalSites:    sitesSnap.size,
-    pendingLeaves: pendingLeaveDocs.length,
-    pendingActions: pendingLeaveDocs.length + pendingRegDocs.length,
-    earliestPendingSeconds,
-    todayCheckIns: attendanceSnap.docs.filter(d => d.data().date === today && d.data().type?.endsWith('_in')).length,
-  };
 }
 
 // ── Audit log ─────────────────────────────────────────────────────────────

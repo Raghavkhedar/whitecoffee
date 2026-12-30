@@ -55,6 +55,16 @@ async function call<T>(path: string, init: RequestInit = {}, again = true): Prom
   return body as T;
 }
 
+/** Every row of a paged list. `path` ends in `?` or `&`. */
+async function everyPage<T>(path: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let page = 1; ; page++) {
+    const data = await call<{ next: string | null; results: T[] }>(`${path}page=${page}&page_size=100`);
+    rows.push(...data.results);
+    if (!data.next) return rows;
+  }
+}
+
 export async function erpLogin(email: string, password: string): Promise<void> {
   access = (await call<{ access: string }>('auth/login/', { method: 'POST', body: JSON.stringify({ email, password }) })).access;
 }
@@ -86,14 +96,7 @@ export async function erpSignOut(): Promise<void> {
 export interface CalendarLeave { name: string; employee_code: string; role: string; leave_type: string; dates: string[] }
 
 /** Approved leave with a day off in the month (yyyy-MM). */
-export async function leaveCalendar(month: string): Promise<CalendarLeave[]> {
-  const rows: CalendarLeave[] = [];
-  for (let page = 1; ; page++) {
-    const data = await call<{ next: string | null; results: CalendarLeave[] }>(`whitecoffee/leave-calendar/?month=${month}&page=${page}&page_size=100`);
-    rows.push(...data.results);
-    if (!data.next) return rows;
-  }
-}
+export const leaveCalendar = (month: string) => everyPage<CalendarLeave>(`whitecoffee/leave-calendar/?month=${month}&`);
 
 export interface AttendanceMonth {
   people: { uid: string; name: string; employee_code: string; role: string; pl_balance: string | null }[];
@@ -106,14 +109,25 @@ export interface Punch { uid: string; type: string; at: number | null; place: st
 export const attendanceMonth = (month: string) => call<AttendanceMonth>(`whitecoffee/attendance/month/?month=${month}`);
 export const attendanceDay = (date: string) => call<Punch[]>(`whitecoffee/attendance/day/?date=${date}`);
 
-export async function listAccess(): Promise<PersonAccess[]> {
-  const rows: PersonAccess[] = [];
-  for (let page = 1; ; page++) {
-    const data = await call<{ next: string | null; results: PersonAccess[] }>(`whitecoffee/access/?page=${page}&page_size=100`);
-    rows.push(...data.results);
-    if (!data.next) return rows;
-  }
+export interface ActivityPunch { id: string; type: string; at: number | null; place: string }
+export interface DayActivity {
+  uid: string; name: string; employee_code: string; role: string;
+  punches: ActivityPunch[];
+  corrections: { id: string; removed: ActivityPunch[]; reason: string; by: string; at: number | null }[];
 }
+export interface DashboardCounts { staff: number; checked_in_today: number; pending_actions: number; earliest_pending: number | null }
+export interface LivePerson { uid: string; name: string; role: string; type: string; at: number | null; place: string }
+export interface DashboardLeave {
+  id: string; uid: string; name: string; leave_type: string; from_date: string; to_date: string;
+  total_days: string; status: string; submitted_at: number | null;
+}
+
+export const dailyActivity = (date: string) => everyPage<DayActivity>(`whitecoffee/daily-activity/?date=${date}&`);
+export const dashboardCounts = () => call<DashboardCounts>('whitecoffee/dashboard/');
+export const dashboardLive = () => everyPage<LivePerson>('whitecoffee/dashboard/live/?');
+export const dashboardLeaves = () => everyPage<DashboardLeave>('whitecoffee/dashboard/leaves/?');
+
+export const listAccess = () => everyPage<PersonAccess>('whitecoffee/access/?');
 
 export async function setScreens(personId: string, screens: string[]): Promise<void> {
   await call(`whitecoffee/access/${personId}/`, { method: 'PUT', body: JSON.stringify({ screens }) });

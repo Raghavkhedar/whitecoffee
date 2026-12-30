@@ -15,23 +15,41 @@ export type DerivedStateKind =
   | 'AtOffice'      // office/admin checked in
   | 'DayComplete';  // checked out for the day (the terminal state a bad logout traps)
 
+/** What the state is read from: a Firestore punch, or one from the ERP (`fromErp`). */
+export type StatePunch = Pick<AttendanceRecord, 'id' | 'type' | 'siteName' | 'marketName' | 'locationName'> & {
+  timestamp?: { seconds: number; toDate: () => Date };
+};
+
+/** The ERP sends one `place`; its kind follows from the punch. */
+export function fromErp(p: { id?: string; type: string; at: number | null; place: string }): StatePunch {
+  const kind = p.type.split('_')[0];
+  return {
+    id: p.id ?? '',
+    type: p.type,
+    siteName: kind === 'site' ? p.place : '',
+    marketName: kind === 'market' ? p.place : '',
+    locationName: kind === 'site' || kind === 'market' ? '' : p.place,
+    timestamp: p.at === null ? undefined : { seconds: p.at, toDate: () => new Date(p.at! * 1000) },
+  };
+}
+
 export interface DerivedState {
   kind: DerivedStateKind;
   label: string;
   /** The event that determined this state (the last punch), if any. */
-  lastEvent?: AttendanceRecord;
+  lastEvent?: StatePunch;
 }
 
 // Ascending timestamp helper (records may carry a Firestore Timestamp with `.seconds`).
-function tsSecs(e: AttendanceRecord): number {
-  return (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
+function tsSecs(e: StatePunch): number {
+  return e.timestamp?.seconds ?? 0;
 }
 
 /**
  * Derive the check-in/out state implied by an event list. Sorts defensively by
  * timestamp and reads the last event, mirroring deriveAttendanceState on the phone.
  */
-export function deriveState(events: AttendanceRecord[]): DerivedState {
+export function deriveState(events: StatePunch[]): DerivedState {
   if (events.length === 0) return { kind: 'NoRecord', label: 'Not checked in' };
   const sorted = [...events].sort((a, b) => tsSecs(a) - tsSecs(b));
   const last = sorted[sorted.length - 1];
