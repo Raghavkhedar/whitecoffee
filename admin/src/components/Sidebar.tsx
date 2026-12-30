@@ -2,8 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { erpSignOut } from '@/lib/erp';
-import { getAllLeaveRequests } from '@/lib/firestore';
+import { erpSignOut, waiting } from '@/lib/erp';
 import { TABS, allowedPaths, type TabDef } from '@/lib/portalAccess';
 import { useAccess } from './AccessContext';
 import { POPUP_SESSION_KEY } from './HeaderNotificationBell';
@@ -35,8 +34,8 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
   // manager without that tab would otherwise trigger a permission-denied read.
   useEffect(() => {
     if (!canSeeLeaves) { setPending(null); return; }
-    getAllLeaveRequests('pending')
-      .then(l => setPending(l.length))
+    waiting()
+      .then(w => setPending(w.leaves))
       .catch(() => setPending(null));
   }, [canSeeLeaves]);
 

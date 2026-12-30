@@ -118,7 +118,7 @@ export interface DayActivity {
 export interface DashboardCounts { staff: number; checked_in_today: number; pending_actions: number; earliest_pending: number | null }
 export interface LivePerson { uid: string; name: string; role: string; type: string; at: number | null; place: string }
 export interface DashboardLeave {
-  id: string; uid: string; name: string; leave_type: string; from_date: string; to_date: string;
+  id: string; name: string; leave_type: string; from_date: string; to_date: string;
   total_days: string; status: string; submitted_at: number | null;
 }
 
@@ -126,6 +126,27 @@ export const dailyActivity = (date: string) => everyPage<DayActivity>(`whitecoff
 export const dashboardCounts = () => call<DashboardCounts>('whitecoffee/dashboard/');
 export const dashboardLive = () => everyPage<LivePerson>('whitecoffee/dashboard/live/?');
 export const dashboardLeaves = () => everyPage<DashboardLeave>('whitecoffee/dashboard/leaves/?');
+
+export interface Leave {
+  id: string; uid: string; name: string; employee_code: string; leave_type: string; from_date: string; to_date: string;
+  total_days: string; reason: string; status: string; submitted_at: number | null;
+  approved_dates: string[] | null; approved_by: string | null; approver_comment: string | null;
+  cancelled_dates: string[] | null; cancelled_by: string | null; cancel_comment: string | null;
+  holidays: { date: string; title: string }[];
+}
+
+/** Every status when `status` is empty. */
+export const leaveRequests = (status: string) => everyPage<Leave>(`whitecoffee/leaves/?status=${status}&`);
+const decide = <T>(id: string, what: string, body: object) =>
+  call<T>(`whitecoffee/leaves/${id}/${what}/`, { method: 'POST', body: JSON.stringify(body) });
+/** Without `dates`, every day asked for. The ERP scores past days and tells the employee what they need to know. */
+export const approveLeave = (id: string, comment = '', dates?: string[]) => decide<Leave>(id, 'approve', { comment, dates });
+export const rejectLeave = (id: string, comment = '') => decide<Leave>(id, 'reject', { comment });
+export const cancelLeave = (id: string, dates: string[], reason: string) =>
+  decide<{ cancelled: string[]; skipped: string[]; refunded_days: number }>(id, 'cancel', { dates, reason });
+
+/** Requests waiting, 0 for a screen this account does not have. */
+export const waiting = () => call<{ leaves: number; regularizations: number }>('whitecoffee/waiting/');
 
 export type NoticeGroup = 'all' | 'operations' | 'office' | 'sales' | 'specific';
 export interface NoticeRecipient { uid: string; name: string; employee_code: string; role: string }

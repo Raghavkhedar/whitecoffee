@@ -1,11 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { approveLeave, rejectLeave } from '@/lib/firestore';
-import { dashboardCounts, dashboardLeaves, dashboardLive, type DashboardCounts } from '@/lib/erp';
+import { approveLeave, dashboardCounts, dashboardLeaves, dashboardLive, rejectLeave, type DashboardCounts } from '@/lib/erp';
 import Icon, { type IconName } from '@/components/Icon';
 import { Avatar, RoleBadge, TH, TD } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
@@ -13,15 +9,14 @@ import { downloadSheet } from '@/lib/excel';
 import { deriveState, fromErp, type DerivedStateKind } from '@/lib/attendanceState';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-/** A leave request from the ERP; `userId` and `id` are its WhiteCoffee ids, which approving still writes to. */
 interface Leave {
-  id: string; userId: string; userName: string; leaveType: string;
+  id: string; userName: string; leaveType: string;
   fromDate: string; toDate: string; totalDays: number; status: string; submittedAt: number;
 }
 
 async function loadLeaves(): Promise<Leave[]> {
   return (await dashboardLeaves()).map(l => ({
-    id: l.id, userId: l.uid, userName: l.name, leaveType: l.leave_type, fromDate: l.from_date, toDate: l.to_date,
+    id: l.id, userName: l.name, leaveType: l.leave_type, fromDate: l.from_date, toDate: l.to_date,
     totalDays: Number(l.total_days), status: l.status, submittedAt: l.submitted_at ?? 0,
   }));
 }
@@ -51,34 +46,22 @@ export default function DashboardPage() {
   const [liveStatuses, setLiveStatuses] = useState<LiveStatus[]>([]);
   const [liveLoading, setLiveLoading]   = useState(true);
 
-  const [pending, setPending]   = useState<Leave[]>([]);
-  const [adminName, setAdminName] = useState('Admin');
   const [actioning, setActioning] = useState('');
 
   const [allLeaves, setAllLeaves] = useState<Leave[]>([]);
   const [showLeavesModal, setShowLeavesModal] = useState(false);
   const failed = (what: string) => (err: unknown) =>
     setError(`Could not load ${what}. ${err instanceof Error ? err.message : ''}`);
-  const reloadAllLeaves = () => loadLeaves().then(setAllLeaves).catch(failed('leave requests'));
+  // The counts, the list and the window all come from the same two calls, so a decision shows everywhere.
+  const reload = () => Promise.all([
+    dashboardCounts().then(setStats).catch(failed('the numbers')),
+    loadLeaves().then(setAllLeaves).catch(failed('leave requests')),
+  ]);
+  const pending = useMemo(
+    () => allLeaves.filter(l => l.status === 'pending').sort((a, b) => a.submittedAt - b.submittedAt), [allLeaves]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
-
-  useEffect(() => {
-    dashboardCounts().then(setStats).catch(failed('the numbers'));
-
-    loadLeaves()
-      .then(leaves => {
-        setAllLeaves(leaves);
-        setPending(leaves.filter(l => l.status === 'pending').sort((a, b) => a.submittedAt - b.submittedAt));
-      })
-      .catch(failed('leave requests'));
+    reload();
 
     dashboardLive()
       .then(people => {
@@ -115,14 +98,14 @@ export default function DashboardPage() {
 
   async function handleApprove(l: Leave) {
     setActioning(l.id);
-    try { await approveLeave(l.userId, l.id, adminName); setPending(p => p.filter(x => x.id !== l.id)); }
-    catch { setError('Approval failed.'); }
+    try { await approveLeave(l.id); await reload(); }
+    catch (err) { setError(`Approval failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
   async function handleReject(l: Leave) {
     setActioning(l.id);
-    try { await rejectLeave(l.userId, l.id, adminName, ''); setPending(p => p.filter(x => x.id !== l.id)); }
-    catch { setError('Rejection failed.'); }
+    try { await rejectLeave(l.id); await reload(); }
+    catch (err) { setError(`Rejection failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -319,9 +302,8 @@ export default function DashboardPage() {
       {showLeavesModal && (
         <LeavesModal
           leaves={allLeaves}
-          adminName={adminName}
           onClose={() => setShowLeavesModal(false)}
-          onChanged={reloadAllLeaves}
+          onChanged={reload}
         />
       )}
     </div>
@@ -348,9 +330,8 @@ function fmtSubmitted(l: Leave): string {
   });
 }
 
-function LeavesModal({ leaves, adminName, onClose, onChanged }: {
+function LeavesModal({ leaves, onClose, onChanged }: {
   leaves: Leave[];
-  adminName: string;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -383,8 +364,8 @@ function LeavesModal({ leaves, adminName, onClose, onChanged }: {
 
   async function handleApprove(l: Leave) {
     setActioning(l.id);
-    try { await approveLeave(l.userId, l.id, adminName); onChanged(); }
-    catch { setError('Approval failed.'); }
+    try { await approveLeave(l.id); onChanged(); }
+    catch (err) { setError(`Approval failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -392,11 +373,11 @@ function LeavesModal({ leaves, adminName, onClose, onChanged }: {
     if (!rejectTarget) return;
     setActioning(rejectTarget.id);
     try {
-      await rejectLeave(rejectTarget.userId, rejectTarget.id, adminName, rejectComment);
+      await rejectLeave(rejectTarget.id, rejectComment.trim());
       setRejectTarget(null);
       setRejectComment('');
       onChanged();
-    } catch { setError('Rejection failed.'); }
+    } catch (err) { setError(`Rejection failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 

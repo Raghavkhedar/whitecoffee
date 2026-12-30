@@ -2,14 +2,13 @@
 
 import {
   collection, collectionGroup, doc, getDocs, getDoc,
-  setDoc, updateDoc, deleteDoc, deleteField, writeBatch, increment, runTransaction,
+  setDoc, updateDoc, deleteDoc, deleteField, writeBatch,
   Timestamp, where, query, orderBy, limit, 
   
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
 import { istTodayStr, istDaysAgoStr } from './date';
-import { runCancelLeaveTransaction } from './cancelLeaveTransaction';
 import { PAY_FIELDS, type Pay } from './compensation';
 import { usesConveyance, usesOtShortageLedger } from './roleCapabilities';
 import { WO_DEBIT_MINS } from './otLedger';
@@ -17,7 +16,7 @@ import { pendingOtDayCount } from './otAggregate';
 import { holidayEditError } from './holidayGuard';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
-import type { User, LeaveRequest, AttendanceRecord, SentNotification, AttendanceStatus, RegularizationRequest, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
+import type { User, AttendanceRecord, AttendanceStatus, RegularizationRequest, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
 
 // ── Write attribution ─────────────────────────────────────────────────────
 //
@@ -267,164 +266,6 @@ export async function updateUserEmail(uid: string, email: string) {
 //   await deleteDoc(doc(db, 'daily_assignments', `${date}_${userId}`));
 // }
 
-// ── Leave Requests ────────────────────────────────────────────────────────
-
-export async function getAllLeaveRequests(status?: string): Promise<LeaveRequest[]> {
-  const snap = await getDocs(collectionGroup(db, 'leave_requests'));
-  const all  = snap.docs.map(d => ({ id: d.id, ...d.data() } as LeaveRequest));
-  const filtered = status ? all.filter(r => r.status === status) : all;
-  return filtered.sort((a, b) => {
-    const ta = (a.submittedAt as unknown as { seconds: number })?.seconds ?? 0;
-    const tb = (b.submittedAt as unknown as { seconds: number })?.seconds ?? 0;
-    return status === 'pending' ? ta - tb : tb - ta;
-  });
-}
-
-/**
- * Approve a leave request, granting exactly `approvedDates` ("yyyy-MM-dd", a subset of
- * fromDate…toDate). `fromDate`/`toDate`/`totalDays` are deliberately left alone — they stay
- * the record of what was requested. Ungranted dates are normal working days, not leave.
- * Passing every requested date is a full approval; the field is still written so the doc is
- * explicit. Omitting it entirely falls back to the compatibility rule (whole range granted).
- */
-export async function approveLeave(
-  userId: string, requestId: string, approverName: string,
-  approvedDates?: string[], comment?: string,
-) {
-  const payload: Record<string, unknown> = {
-    status: 'approved', approvedBy: approverName, reviewedAt: Timestamp.now(),
-  };
-  // An EMPTY array must never reach Firestore: the compatibility rule reads a missing
-  // *or empty* `approvedDates` as "whole range granted", so writing [] would silently
-  // grant every requested day — the opposite of what a zero-date selection means. The
-  // approve modal already disables submit at zero; this is the load-bearing backstop.
-  if (approvedDates && approvedDates.length === 0) {
-    throw new Error('approveLeave: approvedDates is empty — granting no dates is a decline, not an approval.');
-  }
-  if (approvedDates) payload.approvedDates = [...approvedDates].sort();
-  if (comment !== undefined) payload.approverComment = comment;
-  await updateDoc(doc(db, 'users', userId, 'leave_requests', requestId), stamped(payload));
-}
-
-export async function rejectLeave(
-  userId: string, requestId: string, approverName: string, comment: string
-) {
-  await updateDoc(
-    doc(db, 'users', userId, 'leave_requests', requestId),
-    stamped({ status: 'rejected', approvedBy: approverName, approverComment: comment, reviewedAt: Timestamp.now() })
-  );
-}
-
-/**
- * Cancel days from an ALREADY-APPROVED leave — the undo an approval never had.
- * Date-level, and allowed at any time, including after the days have been scored
- * into payroll.
- *
- * `status` stays `'approved'` and `approvedDates` is never rewritten: cancellation
- * only ADDS `cancelledDates`, so the document keeps the full history (asked for →
- * granted → revoked) and every existing `status === 'approved'` reader keeps
- * working. What changes is coverage — `leaveCoversDate` subtracts cancellations
- * last, so a cancelled day becomes an ordinary working day again.
- *
- * Two things happen per cancelled date, and only one of them is automatic:
- *
- *  - **Future / never-scored dates** need no attendance write at all. A future date has
- *    no `attendance_status` doc (except a Sunday/Holiday, which does — see the rest-day
- *    paragraph below), and the nightly scorer will simply stop seeing leave for that day.
- *    This is why there is no past-vs-future branch here.
- *  - **Already-scored dates** are reverted to `Absent` — a leave-scored day has zero
- *    punches by construction, so with the leave gone it is exactly the scorer's own
- *    `no leave → Absent` fallback. The current leave status is `SCHL` (with a
- *    `salaryCredit` of 1 or 0 recording whether that day drew from `plBalance`). Docs
- *    scored BEFORE the SCHL change carry the retired `PL`/`LWP` statuses and are kept
- *    as-is, so those are still recognised as leave-scored here too — otherwise cancelling
- *    a leave approved before the change shipped would revert nothing and refund nothing.
- *
- * ⚠️ The revert is gated on `markedBy === 'auto'`, upholding the same invariant the
- * nightly function does: an admin-marked day is never silently rewritten. If someone
- * regularized the day after the leave scored it, that later decision wins — the date
- * is still recorded as cancelled, but its status doc is left alone and returned in
- * `skippedDates` so the caller can say so out loud.
- *
- * ⚠️ Only a day that actually drew from `plBalance` refunds it: a `SCHL` day with
- * **`salaryCredit === 1`**, or a legacy **`PL`** day. A `SCHL` day with `salaryCredit` 0
- * (or missing), a legacy `LWP` day, and a `USCHL` day never decremented anything, so
- * refunding them would mint leave out of nothing.
- * This is the codebase's first `plBalance` increment outside the monthly accrual in
- * `accrueMonthlyLeave`; every other write is a decrement.
- *
- * Re-cancelling an already-cancelled date is a safe no-op: the UI only offers days
- * that are still granted, and even if one slipped through, the revert wrote
- * `markedBy: 'admin'`, so the guard above rejects it and no second refund happens.
- *
- * ⚠️ **Rest days (Protocol 1) are skipped by DATE, not by the doc's `status` field** — added
- * after a review caught that this function wrote `attendance_status` directly with a raw
- * batched `set`, bypassing `setAttendanceStatus`/`assertNotRestDay` exactly like
- * `approveRegularization` does. Firestore batches are atomic: under the current
- * `firestore.rules` (`!isRestDate(date)`), a batch — and a transaction, which is denied the same
- * atomic way — that touches even one Sunday/holiday date is denied WHOLESALE — taking down the cancellation AND the `plBalance` refund for every
- * *other*, perfectly legal date in the same range. Nightly scoring writes only
- * `Sunday`/`Holiday` status docs on those dates (never leave docs), so a real collision with a
- * leave-cancel write still needs a stale/legacy leave doc on a rest date — but a cancellation
- * spanning a Sunday is completely ordinary (leave ranges are calendar-day spans), so the *reachability* of that legacy doc is not the point;
- * the blast radius if it exists is. The status-field check in the planner (`'Sunday' ||
- * 'Holiday'`, leaveCancellation.ts) is NOT a guard against this — it tests what the doc SAYS, not what the DATE
- * IS, so a legacy PL/LWP (or SCHL) doc sitting on a rest date sails straight past it into the write.
- * The fix (the planner's date check) tests the date itself, mirroring `isRestDay`'s Sunday+holiday precedence, and
- * SKIPS silently (like the "no doc" branch above) rather than reporting it in `skippedDates`
- * or throwing: throwing would revive the exact all-or-nothing failure this fix exists to
- * remove, and `skippedDates` means "something else already claimed this day" (an admin
- * decision), which a rest day is not — nothing was ever legitimately scored there under
- * Protocol 1, so there is nothing to flag, exactly like an unscored future date. Only the
- * per-date write (and any refund tied to it) is skipped; every other date in the same call
- * still cancels, writes, and refunds normally.
- *
- * **Transactional — closes the race with `scoreRetroactiveLeave`.** The whole cancellation runs as
- * ONE client-SDK `runTransaction` (`runCancelLeaveTransaction`, cancelLeaveTransaction.ts), reading
- * AND writing the same documents the `scoreRetroactiveLeave` Cloud Function transacts on: the leave,
- * the day's `attendance_status` doc, and `users/{uid}`. Whichever of the two commits second is
- * aborted and re-runs against fresh data — if the trigger scored a day paid SCHL a moment before,
- * this retries, sees `{SCHL, salaryCredit: 1}`, reverts it and refunds the balance day; if this
- * committed first, the trigger re-reads the leave, sees the date in `cancelledDates` and scores
- * nothing. (This used to read the statuses and holidays with plain reads BEFORE an unconditional
- * batch, so a cancel landing mid-trigger could leave a cancelled day paid and burn a PL day.)
- * Design: docs/superpowers/specs/2026-09-21-transactional-nightly-and-cancel-design.md §1.1, §3.4.
- *
- * What that costs, and why the code looks the way it does:
- *  - Argument validation (reason, empty list) stays here, OUTSIDE the transaction — it needs no reads.
- *  - Everything that needs a read is inside: the leave is re-read (a concurrent cancellation by
- *    another admin is seen on the retry, so nothing is double-refunded), then each date's
- *    `attendance_status/{date}` AND `holidays/{date}` is read per date. A client transaction cannot
- *    run queries, so `getHolidaysForDateRange` (a range query, kept for its other callers) cannot be
- *    used here. All reads happen before any write.
- *  - The callback RE-EXECUTES on contention (up to 5 attempts), so nothing it accumulates lives
- *    outside it and the result is the transaction's return value.
- *  - At most `MAX_CANCEL_DATES` (200) dates per call. The Commit carries ~2N + 2 write/verify
- *    entries (the SDK verifies every doc that was read but not written: N holiday docs and any
- *    unrevertible status docs) against Firestore's 500-entry limit, so the ceiling is ~249 and 200
- *    is a modest margin, not 2.5x headroom (see the comment on `MAX_CANCEL_DATES`). A longer
- *    selection is rejected with a message telling the admin to cancel in chunks of at most 200;
- *    the leaves page disables its button past the cap and shows the error as-is otherwise.
- *  - Rules are unchanged: a transaction is evaluated like a batch — per-operation, atomic denial.
- *    A non-admin still cannot refund `plBalance`, and then the WHOLE cancellation is denied.
- */
-export async function cancelLeave(
-  userId: string, requestId: string, cancellerName: string,
-  datesToCancel: string[], reason: string,
-): Promise<{ cancelled: string[]; skippedDates: string[]; refundedDays: number }> {
-  const trimmedReason = reason.trim();
-  // A cancellation moves money and revokes time off someone has already planned around.
-  // Both guards are load-bearing, not validation theatre — the UI enforces them too.
-  if (!trimmedReason) throw new Error('cancelLeave: a reason is required.');
-  if (datesToCancel.length === 0) throw new Error('cancelLeave: no dates selected — nothing to cancel.');
-
-  // Every read, every decision and every write — see the doc comment above.
-  return runCancelLeaveTransaction(
-    { db, fns: { doc, runTransaction, increment, deleteField, Timestamp }, stamp: stamped },
-    { userId, leaveId: requestId, datesToCancel, cancelledBy: cancellerName, cancelComment: trimmedReason },
-  );
-}
-
 // ── Regularization Requests ───────────────────────────────────────────────
 
 export async function getAllRegularizationRequests(status?: string): Promise<RegularizationRequest[]> {
@@ -637,50 +478,6 @@ export async function restoreAttendanceToEvent(
 
   await batch.commit();
   return removed.length;
-}
-
-// ── Notifications ─────────────────────────────────────────────────────────
-
-/**
- * Writes a notification document to each target user's sub-collection and logs
- * the send event in /sent_notifications for history.
- * Firestore batch limit is 500 ops — safe for teams up to ~200 users.
- */
-export async function sendNotification(
-  userIds: string[],
-  title: string,
-  body: string,
-  type: string,
-  senderName: string,
-  recipientType: SentNotification['recipientType']
-): Promise<void> {
-  const batch  = writeBatch(db);
-  const sentAt = Timestamp.now();
-
-  for (const userId of userIds) {
-    const notifRef = doc(collection(db, 'users', userId, 'notifications'));
-    // Safe to stamp: the notification CREATE rule has no changedKeysWithin clause. The
-    // `changedKeysWithin(['isRead'])` restriction applies only to an owner UPDATE from the
-    // employee app, which this portal never performs.
-    batch.set(notifRef, stamped({ title, body, type, isRead: false, createdAt: sentAt }));
-  }
-
-  const logRef = doc(collection(db, 'sent_notifications'));
-  const logData: Record<string, unknown> = {
-    title,
-    body,
-    type,
-    recipientType,
-    recipientCount: userIds.length,
-    sentByName: senderName,
-    sentAt,
-  };
-  if (recipientType === 'specific' && userIds.length === 1) {
-    logData.recipientId = userIds[0];
-  }
-  batch.set(logRef, stamped(logData));
-
-  await batch.commit();
 }
 
 // ── Attendance Status ─────────────────────────────────────────────────────
