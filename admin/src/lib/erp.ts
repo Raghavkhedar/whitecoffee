@@ -127,6 +127,20 @@ export const dashboardCounts = () => call<DashboardCounts>('whitecoffee/dashboar
 export const dashboardLive = () => everyPage<LivePerson>('whitecoffee/dashboard/live/?');
 export const dashboardLeaves = () => everyPage<DashboardLeave>('whitecoffee/dashboard/leaves/?');
 
+export type NoticeGroup = 'all' | 'operations' | 'office' | 'sales' | 'specific';
+export interface NoticeRecipient { uid: string; name: string; employee_code: string; role: string }
+export interface SentNotice {
+  public_id: string; title: string; body: string; type: string; recipients: NoticeGroup;
+  recipient_count: number; sent_by_name: string; sent_at: string | null;
+}
+
+export const noticeRecipients = () => everyPage<NoticeRecipient>('whitecoffee/notices/recipients/?');
+/** The latest 20, as the screen shows. */
+export const sentNotices = async () =>
+  (await call<{ results: SentNotice[] }>('whitecoffee/notices/?page_size=20')).results;
+export const sendNotice = (notice: { title: string; body: string; type: string; recipients: NoticeGroup; uid?: string }) =>
+  call<SentNotice>('whitecoffee/notices/', { method: 'POST', body: JSON.stringify(notice) });
+
 export const listAccess = () => everyPage<PersonAccess>('whitecoffee/access/?');
 
 export async function setScreens(personId: string, screens: string[]): Promise<void> {

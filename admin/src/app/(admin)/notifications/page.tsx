@@ -1,13 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { auth } from '@/lib/firebase';
-import { getAllUsers, sendNotification, getSentNotifications } from '@/lib/firestore';
-import type { User, SentNotification } from '@/types';
+import { noticeRecipients, sendNotice, sentNotices, type NoticeGroup, type NoticeRecipient, type SentNotice } from '@/lib/erp';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
-
-type RecipientType = 'all' | 'operations' | 'office' | 'sales' | 'specific';
 
 const NOTIF_TYPES = [
   { value: 'general',        label: 'General Announcement' },
@@ -17,15 +13,15 @@ const NOTIF_TYPES = [
 ];
 
 export default function NotificationsPage() {
-  const [users, setUsers]             = useState<User[]>([]);
-  const [history, setHistory]         = useState<SentNotification[]>([]);
+  const [users, setUsers]             = useState<NoticeRecipient[]>([]);
+  const [history, setHistory]         = useState<SentNotice[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   // Form state
   const [title, setTitle]               = useState('');
   const [body, setBody]                 = useState('');
   const [type, setType]                 = useState('general');
-  const [recipientType, setRecipientType] = useState<RecipientType>('all');
+  const [recipientType, setRecipientType] = useState<NoticeGroup>('all');
   const [specificUserId, setSpecificUserId] = useState('');
 
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -38,10 +34,9 @@ export default function NotificationsPage() {
     // doesn't block the Send button.
     async function loadUsers() {
       try {
-        const u = await getAllUsers();
-        setUsers(u.sort((a, b) => a.name.localeCompare(b.name)));
+        setUsers(await noticeRecipients());
       } catch (e) {
-        console.error('Failed to load users', e);
+        setError(`Could not load employees. ${e instanceof Error ? e.message : ''}`);
       } finally {
         setLoadingData(false);
       }
@@ -49,10 +44,9 @@ export default function NotificationsPage() {
 
     async function loadHistory() {
       try {
-        const h = await getSentNotifications();
-        setHistory(h);
-      } catch {
-        // History not critical — rules may not be deployed yet
+        setHistory(await sentNotices());
+      } catch (e) {
+        setError(`Could not load sent notifications. ${e instanceof Error ? e.message : ''}`);
       } finally {
         setLoadingHistory(false);
       }
@@ -62,14 +56,15 @@ export default function NotificationsPage() {
     loadHistory();
   }, []);
 
-  function resolveRecipientIds(): string[] {
+  // For the count under the buttons; the ERP works out who actually gets it.
+  function recipientCount(): number {
     switch (recipientType) {
-      case 'all':        return users.map(u => u.id);
-      case 'operations': return users.filter(u => u.role === 'operations').map(u => u.id);
+      case 'all':        return users.length;
+      case 'operations': return users.filter(u => u.role === 'operations').length;
       // 'office' covers admin too (admin ⊃ office); sales is its own group, never folded in.
-      case 'office':     return users.filter(u => u.role === 'office' || u.role === 'admin').map(u => u.id);
-      case 'sales':      return users.filter(u => u.role === 'sales').map(u => u.id);
-      case 'specific':   return specificUserId ? [specificUserId] : [];
+      case 'office':     return users.filter(u => u.role === 'office' || u.role === 'admin').length;
+      case 'sales':      return users.filter(u => u.role === 'sales').length;
+      case 'specific':   return specificUserId ? 1 : 0;
     }
   }
 
@@ -80,27 +75,23 @@ export default function NotificationsPage() {
     if (!title.trim()) { setError('Title is required.'); return; }
     if (!body.trim())  { setError('Message body is required.'); return; }
 
-    const ids = resolveRecipientIds();
-    if (ids.length === 0) { setError('No recipients found for the selected group.'); return; }
+    if (recipientCount() === 0) { setError('No recipients found for the selected group.'); return; }
 
     setSending(true);
     try {
-      const senderName = auth.currentUser?.displayName ||
-        users.find(u => u.id === auth.currentUser?.uid)?.name ||
-        'Admin';
+      const sent = await sendNotice({
+        title: title.trim(), body: body.trim(), type, recipients: recipientType,
+        ...(recipientType === 'specific' ? { uid: specificUserId } : {}),
+      });
 
-      await sendNotification(ids, title.trim(), body.trim(), type, senderName, recipientType);
-
-      setSuccess(`Notification sent to ${ids.length} employee${ids.length !== 1 ? 's' : ''}.`);
+      setSuccess(`Notification sent to ${sent.recipient_count} employee${sent.recipient_count !== 1 ? 's' : ''}.`);
       setTitle('');
       setBody('');
       setType('general');
       setRecipientType('all');
       setSpecificUserId('');
 
-      // Refresh history
-      const h = await getSentNotifications();
-      setHistory(h);
+      setHistory(h => [sent, ...h].slice(0, 20));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to send notification.');
       console.error(e);
@@ -109,10 +100,9 @@ export default function NotificationsPage() {
     }
   }
 
-  function formatTime(notif: SentNotification): string {
-    const ts = notif.sentAt as unknown as { seconds: number } | undefined;
-    if (!ts?.seconds) return '—';
-    return new Date(ts.seconds * 1000).toLocaleString('en-IN', {
+  function formatTime(notif: SentNotice): string {
+    if (!notif.sent_at) return '—';
+    return new Date(notif.sent_at).toLocaleString('en-IN', {
       day: 'numeric', month: 'short', year: 'numeric',
       hour: '2-digit', minute: '2-digit',
     });
@@ -131,9 +121,9 @@ export default function NotificationsPage() {
       Title: n.title,
       Body: n.body,
       Type: n.type,
-      Recipients: recipientLabel[n.recipientType],
-      Count: n.recipientCount,
-      'Sent By': n.sentByName,
+      Recipients: recipientLabel[n.recipients],
+      Count: n.recipient_count,
+      'Sent By': n.sent_by_name,
       When: formatTime(n),
     })));
   }
@@ -188,7 +178,7 @@ export default function NotificationsPage() {
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-2">Recipients</label>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {(['all', 'operations', 'office', 'sales', 'specific'] as RecipientType[]).map(r => (
+            {(['all', 'operations', 'office', 'sales', 'specific'] as NoticeGroup[]).map(r => (
               <button
                 key={r}
                 onClick={() => setRecipientType(r)}
@@ -211,8 +201,8 @@ export default function NotificationsPage() {
             >
               <option value="">— Select employee —</option>
               {users.map(u => (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({u.employeeId}) — {u.role}
+                <option key={u.uid} value={u.uid}>
+                  {u.name} ({u.employee_code}) — {u.role}
                 </option>
               ))}
             </select>
@@ -220,7 +210,7 @@ export default function NotificationsPage() {
 
           {!loadingData && recipientType !== 'specific' && (
             <p className="text-xs text-gray-400 mt-2">
-              {resolveRecipientIds().length} recipient{resolveRecipientIds().length !== 1 ? 's' : ''}
+              {recipientCount()} recipient{recipientCount() !== 1 ? 's' : ''}
             </p>
           )}
         </div>
@@ -262,17 +252,17 @@ export default function NotificationsPage() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {history.map(n => (
-                  <tr key={n.id} className="hover:bg-gray-50">
+                  <tr key={n.public_id} className="hover:bg-gray-50">
                     <td className="px-4 py-3">
                       <p className="font-medium text-gray-900 truncate max-w-xs">{n.title}</p>
                       <p className="text-gray-500 text-xs truncate max-w-xs">{n.body}</p>
                     </td>
                     <td className="px-4 py-3 hidden sm:table-cell">
                       <span className="inline-block bg-blue-50 text-blue-700 text-xs px-2 py-0.5 rounded-full">
-                        {recipientLabel[n.recipientType]} ({n.recipientCount})
+                        {recipientLabel[n.recipients]} ({n.recipient_count})
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-gray-500 hidden md:table-cell">{n.sentByName}</td>
+                    <td className="px-4 py-3 text-gray-500 hidden md:table-cell">{n.sent_by_name}</td>
                     <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">{formatTime(n)}</td>
                   </tr>
                 ))}

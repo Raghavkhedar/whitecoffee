@@ -683,12 +683,6 @@ export async function sendNotification(
   await batch.commit();
 }
 
-export async function getSentNotifications(count = 20): Promise<SentNotification[]> {
-  const q    = query(collection(db, 'sent_notifications'), orderBy('sentAt', 'desc'), limit(count));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as SentNotification));
-}
-
 // ── Attendance Status ─────────────────────────────────────────────────────
 
 // Rest-day write guard (Protocol 1 — docs/superpowers/specs/2026-09-14-ot-redesign-design.md).
