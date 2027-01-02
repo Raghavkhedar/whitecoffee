@@ -39,6 +39,10 @@ async function renew(): Promise<boolean> {
   return !!access;
 }
 
+/** The reasons in an ERP error: a list, or lists by field. */
+const reasons = (details: unknown): string[] =>
+  details && typeof details === 'object' ? Object.values(details).flatMap(reasons) : details ? [String(details)] : [];
+
 async function call<T>(path: string, init: RequestInit = {}, again = true): Promise<T> {
   const res = await fetch(`/api/v1/${path}`, {
     ...init,
@@ -51,7 +55,9 @@ async function call<T>(path: string, init: RequestInit = {}, again = true): Prom
   });
   if (res.status === 401 && again && !path.startsWith('auth/login') && (await renew())) return call<T>(path, init, false);
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new ErpError(res.status, body?.error?.message ?? 'The ERP did not answer.');
+  if (!res.ok) {
+    throw new ErpError(res.status, reasons(body?.error?.details).join(' ') || body?.error?.message || 'The ERP did not answer.');
+  }
   return body as T;
 }
 
@@ -163,6 +169,32 @@ export const rejectRegularization = (id: string, comment: string) =>
 export const regularizationWindow = () => call<{ open: boolean }>('whitecoffee/regularizations/window/');
 export const setRegularizationWindow = (open: boolean) =>
   call<{ open: boolean }>('whitecoffee/regularizations/window/', { method: 'PUT', body: JSON.stringify({ open }) });
+
+export interface Submission {
+  id: string; uid: string; name: string; employee_code: string; submitted_at: string | null;
+  /** Who answers for a transfer. null: nobody was named; empty: someone not in the ERP. */
+  responsible: string | null;
+  details: Record<string, unknown>; photos: string[]; missing_photos: number; can_edit: boolean; can_close: boolean;
+}
+
+export const submissions = (kind: string) => everyPage<Submission>(`whitecoffee/submissions/?kind=${kind}&`);
+export const editSubmission = (id: string, changes: Record<string, string>) =>
+  call<Submission>(`whitecoffee/submissions/${id}/`, { method: 'PATCH', body: JSON.stringify({ changes }) });
+/** `seen…` is what the screen showed: the ERP refuses if the answer has changed since. */
+export const receiveTransfer = (id: string, seenStatus: string, seenNote: string) =>
+  call<Submission>(`whitecoffee/submissions/${id}/received/`, {
+    method: 'POST', body: JSON.stringify({ seen_status: seenStatus, seen_note: seenNote }),
+  });
+
+/** A submission's photo, as an address for this page only. Give it to URL.revokeObjectURL when done. */
+export async function submissionPhoto(id: string, again = true): Promise<string> {
+  const res = await fetch(`/api/v1/whitecoffee/submissions/photos/${id}/`, {
+    credentials: 'same-origin', headers: { Authorization: `Bearer ${access}`, 'X-Company-Id': company },
+  });
+  if (res.status === 401 && again && (await renew())) return submissionPhoto(id, false);
+  if (!res.ok) throw new ErpError(res.status, 'The photo could not be opened.');
+  return URL.createObjectURL(await res.blob());
+}
 
 /** Requests waiting, 0 for a screen this account does not have. */
 export const waiting = () => call<{ leaves: number; regularizations: number }>('whitecoffee/waiting/');

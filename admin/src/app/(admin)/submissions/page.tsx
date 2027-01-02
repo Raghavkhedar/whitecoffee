@@ -1,14 +1,10 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { collectionGroup, getDocs, doc, updateDoc, addDoc, collection, serverTimestamp, runTransaction } from 'firebase/firestore';
-import { getStorage, ref, getDownloadURL } from 'firebase/storage';
-import { db, auth } from '@/lib/firebase';
-import { stamped } from '@/lib/firestore';
+import { editSubmission, receiveTransfer, submissionPhoto, submissions, type Submission } from '@/lib/erp';
 import Icon from '@/components/Icon';
 import { Avatar, TH, TD } from '@/components/ui';
 import { downloadSheet } from '@/lib/excel';
 import { useIsMobile } from '@/hooks/useIsMobile';
-import { useAccess } from '@/components/AccessContext';
 
 type CollectionKey = 'material_requests' | 'material_purchases' | 'material_transfers' | 'tool_transfers' | 'work_progress';
 
@@ -62,15 +58,22 @@ const EDITABLE_FIELDS: Record<CollectionKey, EditableField[]> = {
   ],
 };
 
-interface Row { id: string; _path: string; [key: string]: unknown }
+/** A submission as this screen shows it: WhiteCoffee's own field names, times as dates. */
+interface Row { id: string; erp: Submission; [key: string]: unknown }
 
-function isTimestamp(v: unknown): v is { toDate: () => Date } {
-  return !!v && typeof v === 'object' && 'toDate' in v;
-}
+const toDate = (v: unknown) =>
+  v && typeof v === 'object' && '__time' in v ? new Date((v as { __time: number[] }).__time[0] * 1000) : v;
+
+const toRow = (s: Submission): Row => ({
+  ...Object.fromEntries(Object.entries(s.details).map(([k, v]) => [k, toDate(v)])),
+  userName: s.name, employeeId: s.employee_code, submittedAt: s.submitted_at ? new Date(s.submitted_at) : null,
+  ...(s.responsible === null ? {} : { responsibleEmployee: s.responsible || '—' }),
+  id: s.id, erp: s,
+});
 
 function fmtValue(v: unknown): string {
   if (v === null || v === undefined) return '—';
-  if (isTimestamp(v)) return v.toDate().toLocaleString('en-IN');
+  if (v instanceof Date) return v.toLocaleString('en-IN');
   if (Array.isArray(v)) return v.map(item =>
     typeof item === 'object' && item !== null
       ? Object.entries(item).map(([k, val]) => `${k}: ${val}`).join(', ')
@@ -80,55 +83,39 @@ function fmtValue(v: unknown): string {
   return String(v);
 }
 
-function PhotosSection({ paths }: { paths: string[] }) {
-  const [urls, setUrls] = useState<(string | null)[]>([]);
-  const [loading, setLoading] = useState(true);
+function PhotosSection({ ids, missing }: { ids: string[]; missing: number }) {
+  const [urls, setUrls] = useState<(string | null)[] | null>(null);
 
   useEffect(() => {
-    if (paths.length === 0) { setLoading(false); return; }
-    const storage = getStorage();
-    Promise.all(
-      paths.map(p =>
-        p.startsWith('https://')
-          ? Promise.resolve(p)
-          : getDownloadURL(ref(storage, p)).catch(() => null)
-      )
-    ).then(resolved => { setUrls(resolved); setLoading(false); });
-  }, [paths]);
+    let gone = false;
+    let made: (string | null)[] = [];
+    const release = () => made.forEach(u => u && URL.revokeObjectURL(u));
+    Promise.all(ids.map(id => submissionPhoto(id).catch(() => null))).then(found => {
+      made = found;
+      if (gone) release(); else setUrls(found);
+    });
+    return () => { gone = true; release(); };
+  }, [ids]);
 
-  if (paths.length === 0) return <span className="text-text-secondary italic text-xs">No photos</span>;
-  if (loading) return <span className="text-text-secondary text-xs">Loading photos…</span>;
-
-  const resolved = urls.filter(Boolean) as string[];
-  if (resolved.length === 0) {
-    return (
-      <div className="space-y-1">
-        {paths.map((p, i) => (
-          <a key={i} href="https://console.firebase.google.com/" className="text-xs text-primary underline block truncate" title={p}>
-            Photo {i + 1}: {p.split('/').pop()}
-          </a>
-        ))}
-      </div>
-    );
-  }
+  if (ids.length + missing === 0) return <span className="text-text-secondary italic text-xs">No photos</span>;
+  if (!urls) return <span className="text-text-secondary text-xs">Loading photos…</span>;
+  const unavailable = missing + urls.filter(u => !u).length;
 
   return (
-    <div className="flex flex-wrap gap-2 mt-1">
-      {resolved.map((url, i) => (
+    <div className="flex flex-wrap items-center gap-2 mt-1">
+      {urls.map((url, i) => url && (
         <a key={i} href={url} target="_blank" rel="noopener noreferrer" className="block">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={url} alt={`Photo ${i + 1}`} className="w-28 h-28 object-cover rounded-lg border border-border hover:opacity-90 transition-opacity" />
         </a>
       ))}
+      {unavailable > 0 && <span className="text-xs text-red-600">{unavailable} photo{unavailable !== 1 ? 's' : ''} could not be opened</span>}
     </div>
   );
 }
 
-function DetailModal({ row, names, label, onClose }: { row: Row; names: Record<string, string>; label: string; onClose: () => void }) {
-  const SKIP = new Set(['id', '_path']);
-  const entries = Object.entries(row)
-    .filter(([k]) => !SKIP.has(k))
-    .map(([k, v]): [string, unknown] => k === 'receiverId' ? ['responsibleEmployee', names[String(v)] ?? '—'] : [k, v]);
+function DetailModal({ row, label, onClose }: { row: Row; label: string; onClose: () => void }) {
+  const entries: [string, unknown][] = [...Object.entries(row).filter(([k]) => k !== 'id' && k !== 'erp'), ['photos', null]];
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 md:px-4" onClick={onClose}>
@@ -142,8 +129,8 @@ function DetailModal({ row, names, label, onClose }: { row: Row; names: Record<s
             <div key={key} className="grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-3 text-sm">
               <span className="font-medium text-text-secondary capitalize">{key.replace(/([A-Z])/g, ' $1').trim()}</span>
               <span className="text-text-primary break-words">
-                {key === 'photoUrls' && Array.isArray(val) ? (
-                  <PhotosSection paths={val as string[]} />
+                {key === 'photos' ? (
+                  <PhotosSection ids={row.erp.photos} missing={row.erp.missing_photos} />
                 ) : Array.isArray(val) ? (
                   <ul className="space-y-1">
                     {(val as unknown[]).map((item, i) => (
@@ -192,39 +179,11 @@ function EditModal({
     setSaving(true);
     setError('');
     try {
-      const changes: Record<string, { before: unknown; after: unknown }> = {};
-      const updates: Record<string, unknown> = {};
-
-      fields.forEach(f => {
-        const before = row[f.key];
-        const after: unknown = f.type === 'number' ? (parseFloat(form[f.key]) || 0) : form[f.key];
-        if (String(before ?? '') !== String(after ?? '')) {
-          changes[f.key] = { before: before ?? '', after };
-          updates[f.key] = after;
-        }
-      });
-
+      const changes = Object.fromEntries(
+        fields.filter(f => form[f.key] !== String(row[f.key] ?? '')).map(f => [f.key, form[f.key]]),
+      );
       if (Object.keys(changes).length === 0) { onClose(); return; }
-
-      // stamped() adds lastModifiedBy/lastModifiedAt so the audit trigger can attribute
-      // this edit. Safe here: the submission update rule restricts keys
-      // (changedKeysWithin(['photoUrls'])) only on the isOwner branch — the employee app
-      // patching its own upload. The portal always writes through the
-      // isAdmin() / canAccessSubmissions() branch, which has no key restriction.
-      // `updates` itself stays unstamped so `changes` and onSaved keep the real diff.
-      await updateDoc(doc(db, row._path), stamped(updates));
-
-      await addDoc(collection(db, 'submission_edits'), stamped({
-        collectionName: collectionKey,
-        docPath: row._path,
-        docId: row.id,
-        employeeName: row.userName ?? '',
-        editedBy: auth.currentUser?.displayName ?? auth.currentUser?.email ?? 'unknown',
-        editedAt: serverTimestamp(),
-        changes,
-      }));
-
-      onSaved({ ...row, ...updates });
+      onSaved(toRow(await editSubmission(row.id, changes)));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -299,21 +258,17 @@ const RECEIPT_STYLE: Record<string, [string, string]> = {
 };
 
 // Only transfers with a responsible employee (receiverId) carry a receipt; others render nothing.
-function Receipt({ row, names, onClose }: { row: Row; names: Record<string, string>; onClose: (row: Row) => void }) {
+function Receipt({ row, onClose }: { row: Row; onClose: (row: Row) => void }) {
   const style = RECEIPT_STYLE[String(row.receiptStatus ?? '')];
-  const { user } = useAccess();
-  // The rules refuse a non-admin closing their own transfer, unless they are the responsible employee.
-  const me = auth.currentUser?.uid;
-  const ownRow = row.userId === me && row.receiverId !== me && user?.role !== 'admin';
-  if (!row.receiverId || !style) return null;
+  if (row.erp.responsible === null || !style) return null;
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <span className="basis-full text-[12px] text-[#6B635C]">
-        {String(row.receivedBy ?? '—')} · Responsible: {names[String(row.receiverId)] ?? '—'}
+        {String(row.receivedBy ?? '—')} · Responsible: {String(row.responsibleEmployee)}
       </span>
       <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap ${style[1]}`}
         title={String(row.receiptNote ?? '')}>{style[0]}</span>
-      {row.receiptStatus !== 'received' && !ownRow && (
+      {row.erp.can_close && (
         <button onClick={() => onClose(row)} className="text-primary text-xs font-medium hover:underline whitespace-nowrap">
           Mark received
         </button>
@@ -321,8 +276,6 @@ function Receipt({ row, names, onClose }: { row: Row; names: Record<string, stri
     </span>
   );
 }
-
-const STALE = 'This transfer changed since the page loaded. Check it again before closing.';
 
 export default function SubmissionsPage() {
   const isMobile = useIsMobile();
@@ -333,28 +286,11 @@ export default function SubmissionsPage() {
   const [viewing, setViewing] = useState<Row | null>(null);
   const [editing, setEditing] = useState<Row | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState('');
-  const [names, setNames] = useState<Record<string, string>>({});
-  const [namesFailed, setNamesFailed] = useState(false);
-
-  // uid -> name. `directory` is readable by any signed-in user, unlike `users`.
-  useEffect(() => {
-    getDocs(collection(db, 'directory'))
-      .then(s => setNames(Object.fromEntries(s.docs.map(d => [d.id, String(d.data().name ?? '')]))))
-      .catch(err => { console.error('directory load failed', err); setNamesFailed(true); });
-  }, []);
-
   async function load(col: CollectionKey) {
     setLoading(true);
     setError('');
     try {
-      const snap = await getDocs(collectionGroup(db, col));
-      const data: Row[] = snap.docs.map(d => ({ id: d.id, _path: d.ref.path, ...d.data() }));
-      data.sort((a, b) => {
-        const ta = (a.submittedAt as { seconds: number } | undefined)?.seconds ?? 0;
-        const tb = (b.submittedAt as { seconds: number } | undefined)?.seconds ?? 0;
-        return tb - ta;
-      });
-      setRows(data);
+      setRows((await submissions(col)).map(toRow));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setRows([]);
@@ -368,18 +304,17 @@ export default function SubmissionsPage() {
     const exportRows = filteredRows.map(row => {
       const flat: Record<string, string> = {};
       for (const [k, v] of Object.entries(row)) {
-        if (k === 'id' || k === '_path') continue;
+        if (k === 'id' || k === 'erp') continue;
         flat[k.replace(/([A-Z])/g, ' $1').trim()] = fmtValue(v);
       }
-      if (row.receiverId) flat['Responsible Employee'] = names[String(row.receiverId)] ?? '';
+      flat.Photos = String(row.erp.photos.length);
       return flat;
     });
     downloadSheet(active, active.slice(0, 31), exportRows);
   }
 
   function fmtDate(ts: unknown) {
-    if (!isTimestamp(ts)) return '—';
-    return ts.toDate().toLocaleDateString('en-IN');
+    return ts instanceof Date ? ts.toLocaleDateString('en-IN') : '—';
   }
 
   function handleSaved(updated: Row) {
@@ -391,20 +326,11 @@ export default function SubmissionsPage() {
     const note = row.receiptNote ? ` Reported problem: "${row.receiptNote}".` : '';
     if (!window.confirm(`Close this transfer as received by ${row.receivedBy}?${note} This cannot be undone by the employee.`)) return;
     try {
-      // The row may be stale: never close over an answer this admin has not seen.
-      await runTransaction(db, async tx => {
-        const ref = doc(db, row._path);
-        const live = (await tx.get(ref)).data();
-        if (live?.receiptStatus !== row.receiptStatus || live?.receiptNote !== row.receiptNote) {
-          throw new Error(STALE);
-        }
-        tx.update(ref, stamped({ receiptStatus: 'received', receiptAt: serverTimestamp() }));
-      });
-      await load(active); // picks up receiptAt and who closed it, for View and Excel
+      await receiveTransfer(row.id, String(row.receiptStatus ?? ''), String(row.receiptNote ?? ''));
+      await load(active); // picks up when it was closed, for View and Excel
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message === STALE) await load(active); // load() clears the error, so set it after
-      setError(message);
+      await load(active); // it may have changed since the page loaded; load() clears the error, so set it after
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -436,7 +362,6 @@ export default function SubmissionsPage() {
         </select>
       </div>
 
-      {namesFailed && <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 text-sm">Could not load employee names, so responsible employees show blank (also in Excel). Reload the page.</div>}
       {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">{error}</div>}
 
       <div className="bg-white border border-[#E9E6E2] rounded-2xl overflow-hidden overflow-x-auto">
@@ -474,10 +399,10 @@ export default function SubmissionsPage() {
                     <span>{String(row.workDescription)}</span>
                   ) : '—'}
                 </div>
-                <div className="mt-2 empty:hidden"><Receipt row={row} names={names} onClose={markReceived} /></div>
+                <div className="mt-2 empty:hidden"><Receipt row={row} onClose={markReceived} /></div>
                 <div className="flex items-center gap-4 mt-2">
                   <button onClick={() => setViewing(row)} className="text-primary text-xs font-medium hover:underline">View</button>
-                  <button onClick={() => setEditing(row)} className="text-[#9A938C] text-xs font-medium hover:text-primary hover:underline">Edit</button>
+                  {row.erp.can_edit && <button onClick={() => setEditing(row)} className="text-[#9A938C] text-xs font-medium hover:text-primary hover:underline">Edit</button>}
                 </div>
               </div>
             ))}
@@ -518,13 +443,13 @@ export default function SubmissionsPage() {
                   </td>
                   {isTransfer && (
                     <td className={`${TD} text-[#9A938C]`}>
-                      {row.receiverId ? <Receipt row={row} names={names} onClose={markReceived} /> : '—'}
+                      {row.erp.responsible !== null ? <Receipt row={row} onClose={markReceived} /> : '—'}
                     </td>
                   )}
                   <td className={`${TD} pr-[18px] text-right`}>
                     <div className="flex items-center gap-3 justify-end">
                       <button onClick={() => setViewing(row)} className="text-primary text-xs font-medium hover:underline whitespace-nowrap">View</button>
-                      <button onClick={() => setEditing(row)} className="text-[#9A938C] text-xs font-medium hover:text-primary hover:underline whitespace-nowrap">Edit</button>
+                      {row.erp.can_edit && <button onClick={() => setEditing(row)} className="text-[#9A938C] text-xs font-medium hover:text-primary hover:underline whitespace-nowrap">Edit</button>}
                     </div>
                   </td>
                 </tr>
@@ -535,7 +460,7 @@ export default function SubmissionsPage() {
         )}
       </div>
 
-      {viewing && <DetailModal row={viewing} names={names} label={activeLabel} onClose={() => setViewing(null)} />}
+      {viewing && <DetailModal row={viewing} label={activeLabel} onClose={() => setViewing(null)} />}
       {editing && (
         <EditModal
           row={editing}
