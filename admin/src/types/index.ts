@@ -80,8 +80,7 @@ export interface OtApproval {
   approvedBy: string;
   approvedAt?: Timestamp;
   settledMins?: number; // Protocol 3: minutes of approvedMins already spent settling a WO debt
-                         // via settleWoDebit — never written by writeOtDecision/approveOt/
-                         // rejectOt/setManualOt. available = approvedMins - settledMins.
+                         // via settleWoDebit — never by an overtime decision. available = approvedMins - settledMins.
 }
 
 export interface AttendanceStatus {

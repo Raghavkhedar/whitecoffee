@@ -1,9 +1,6 @@
 'use client';
 import { useEffect, useState, useMemo, useCallback } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { getAllUsers, getAttendanceForDateRange, getPlannedHoursForDateRange, getOtApprovalsForDateRange, getHolidaysForDateRange, getAttendanceStatusForDateRange, approveOt, rejectOt } from '@/lib/firestore';
+import { decideOvertime, hoursRange } from '@/lib/erp';
 import type { User, AttendanceRecord, PlannedHours, OtApproval, Holiday, AttendanceStatus } from '@/types';
 import { RoleBadge } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
@@ -289,9 +286,8 @@ function aggregateForEmployee(
 
 // ── OT approval modal ─────────────────────────────────────────────────────────
 
-function OtModal({ row, adminName, onClose, onApproved }: {
+function OtModal({ row, onClose, onApproved }: {
   row: EmployeeRow;
-  adminName: string;
   onClose: () => void;
   onApproved: () => void;
 }) {
@@ -316,7 +312,7 @@ function OtModal({ row, adminName, onClose, onApproved }: {
     setError('');
     setSaving(day.date);
     try {
-      await approveOt(row.user, day.date, day.pendingExtraMins, mins, draft.reason.trim(), adminName);
+      await decideOvertime(row.user.id, day.date, 'approve', draft.reason.trim(), mins);
       onApproved();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to approve. Try again.');
@@ -330,7 +326,7 @@ function OtModal({ row, adminName, onClose, onApproved }: {
     setError('');
     setSaving(day.date);
     try {
-      await rejectOt(row.user, day.date, day.pendingExtraMins, draft.reason.trim(), adminName);
+      await decideOvertime(row.user.id, day.date, 'reject', draft.reason.trim());
       onApproved();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to reject. Try again.');
@@ -440,7 +436,6 @@ export default function EmployeeDashboardPage() {
   const [error, setError]             = useState('');
   const [roleFilter, setRoleFilter]   = useState('');
   const [empFilter, setEmpFilter]     = useState('');
-  const [adminName, setAdminName]     = useState('Admin');
   const [otModalUserId, setOtModalUserId] = useState<string | null>(null);
 
   const { start, end } = useMemo(
@@ -451,33 +446,17 @@ export default function EmployeeDashboardPage() {
   const isSingleDay = start === end;
   const nowSecs = Math.floor(Date.now() / 1000);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
-
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [fetchedUsers, fetchedEvents, fetchedPlanned, fetchedApprovals, fetchedHolidays, fetchedStatuses] = await Promise.all([
-        getAllUsers(),
-        getAttendanceForDateRange(start, end),
-        getPlannedHoursForDateRange(start, end),
-        getOtApprovalsForDateRange(start, end),
-        getHolidaysForDateRange(start, end),
-        getAttendanceStatusForDateRange(start, end),
-      ]);
-      setUsers(fetchedUsers);
-      setEvents(fetchedEvents);
-      setPlanned(fetchedPlanned);
-      setApprovals(fetchedApprovals);
-      setHolidays(fetchedHolidays);
-      setStatuses(fetchedStatuses);
+      const range = await hoursRange(start, end);
+      setUsers(range.users);
+      setEvents(range.events);
+      setPlanned(range.planned);
+      setApprovals(range.approvals);
+      setHolidays(range.holidays);
+      setStatuses(range.statuses);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -500,7 +479,7 @@ export default function EmployeeDashboardPage() {
   }, [users, events, planned, approvals, statuses, roleFilter, empFilter, start, end, holidaySet]);
 
   const modalRow = otModalUserId ? rows.find(r => r.user.id === otModalUserId) ?? null : null;
-  const colCount = isSingleDay ? 10 : 9;
+  const colCount = isSingleDay ? 9 : 8;
 
   function exportXlsx() {
     downloadSheet('employee_hours', 'Hours', rows.map(r => {
@@ -510,7 +489,6 @@ export default function EmployeeDashboardPage() {
         'Emp ID': r.user.employeeId ?? '',
         Role: r.user.role,
         'PL Balance': r.user.plBalance ?? 0,
-        'WO Balance': r.user.woBalance ?? 0,
         'Working Hrs': r.workingMins !== null ? minutesToDisplay(r.workingMins) : '',
         'Actual Hrs': r.actualMins !== null ? minutesToDisplay(r.actualMins) : '',
         'Shortage (mins)': showsShort ? r.shortageMins : '',
@@ -652,7 +630,6 @@ export default function EmployeeDashboardPage() {
                   <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">Emp ID</th>
                   <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">Role</th>
                   <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">PL</th>
-                  <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">WO</th>
                   <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">Working</th>
                   <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">Actual</th>
                   {isSingleDay && <th className="text-left text-[11px] font-semibold tracking-[0.05em] uppercase text-[#A8A29E] px-[14px] py-3 bg-[#FCFBFA] border-b border-[#F0EEEB]">Check-in / Out</th>}
@@ -671,9 +648,6 @@ export default function EmployeeDashboardPage() {
                       <td className="px-[14px] py-3"><RoleBadge role={user.role} /></td>
                       <td className="px-[14px] py-3">
                         <span className="bg-[#EDF2FD] text-[#2456C7] px-2 py-0.5 rounded text-xs">{user.plBalance ?? 0}</span>
-                      </td>
-                      <td className="px-[14px] py-3">
-                        <span className="bg-[#EAF7F0] text-[#0A7A50] px-2 py-0.5 rounded text-xs">{user.woBalance ?? 0}</span>
                       </td>
                       <td className="px-[14px] py-3 text-xs whitespace-nowrap font-mono">
                         {workingMins !== null
@@ -747,7 +721,6 @@ export default function EmployeeDashboardPage() {
       {modalRow && (
         <OtModal
           row={modalRow}
-          adminName={adminName}
           onClose={() => setOtModalUserId(null)}
           onApproved={loadData}
         />

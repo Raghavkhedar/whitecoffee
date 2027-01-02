@@ -1,9 +1,6 @@
 'use client';
 import { useEffect, useState, useMemo, useCallback } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { getAllUsers, getAttendanceForDateRange, getPlannedHoursForDateRange, getOtApprovalsForDateRange, getHolidaysForDateRange, getAttendanceStatusForDateRange, approveOt, rejectOt, setManualOt } from '@/lib/firestore';
+import { decideOvertime, hoursRange } from '@/lib/erp';
 import AsyncButton from '@/components/AsyncButton';
 import type { User, AttendanceRecord, PlannedHours, OtApproval, Holiday, AttendanceStatus } from '@/types';
 import { RoleBadge } from '@/components/ui';
@@ -324,9 +321,8 @@ function aggregateForEmployee(
 
 // ── Drill-in modal: OT review/approval + shortage (ops) and worked days ────────
 
-function DetailModal({ row, adminName, start, end, onClose, onApproved }: {
+function DetailModal({ row, start, end, onClose, onApproved }: {
   row: EmpRow;
-  adminName: string;
   start: string;
   end: string;
   onClose: () => void;
@@ -346,7 +342,7 @@ function DetailModal({ row, adminName, start, end, onClose, onApproved }: {
     if (mins <= 0)            throw new Error('Enter the OT minutes to grant (greater than 0).');
     if (!manual.reason.trim()) throw new Error('A reason is required for a manual OT entry.');
     setError('');
-    await setManualOt(row.user, manual.date, mins, manual.reason.trim(), adminName);
+    await decideOvertime(row.user.id, manual.date, 'manual', manual.reason.trim(), mins);
     setManual({ date: end, mins: '', reason: '' });
   }
 
@@ -361,14 +357,14 @@ function DetailModal({ row, adminName, start, end, onClose, onApproved }: {
     const mins  = Math.min(day.pendingExtraMins, Math.max(0, Math.round(Number(draft.mins) || 0)));
     if (!draft.reason.trim()) throw new Error('A reason is required to approve overtime.');
     setError('');
-    await approveOt(row.user, day.date, day.pendingExtraMins, mins, draft.reason.trim(), adminName);
+    await decideOvertime(row.user.id, day.date, 'approve', draft.reason.trim(), mins);
   }
 
   async function reject(day: DayDetail) {
     const draft = drafts[day.date];
     if (!draft.reason.trim()) throw new Error('A reason is required to reject overtime.');
     setError('');
-    await rejectOt(row.user, day.date, day.pendingExtraMins, draft.reason.trim(), adminName);
+    await decideOvertime(row.user.id, day.date, 'reject', draft.reason.trim());
   }
 
   return (
@@ -631,7 +627,6 @@ export default function OtShortagePage() {
   const [error, setError]             = useState('');
   const [roleFilter, setRoleFilter]   = useState('');
   const [empFilter, setEmpFilter]     = useState('');
-  const [adminName, setAdminName]     = useState('Admin');
   const [modalUserId, setModalUserId] = useState<string | null>(null);
 
   const { start, end } = useMemo(
@@ -642,33 +637,17 @@ export default function OtShortagePage() {
   const isSingleDay = start === end;
   const nowSecs = Math.floor(Date.now() / 1000);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
-
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [fetchedUsers, fetchedEvents, fetchedPlanned, fetchedApprovals, fetchedHolidays, fetchedStatuses] = await Promise.all([
-        getAllUsers(),
-        getAttendanceForDateRange(start, end),
-        getPlannedHoursForDateRange(start, end),
-        getOtApprovalsForDateRange(start, end),
-        getHolidaysForDateRange(start, end),
-        getAttendanceStatusForDateRange(start, end),
-      ]);
-      setUsers(fetchedUsers);
-      setEvents(fetchedEvents);
-      setPlanned(fetchedPlanned);
-      setApprovals(fetchedApprovals);
-      setHolidays(fetchedHolidays);
-      setStatuses(fetchedStatuses);
+      const range = await hoursRange(start, end);
+      setUsers(range.users);
+      setEvents(range.events);
+      setPlanned(range.planned);
+      setApprovals(range.approvals);
+      setHolidays(range.holidays);
+      setStatuses(range.statuses);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -988,7 +967,6 @@ export default function OtShortagePage() {
       {modalRow && (
         <DetailModal
           row={modalRow}
-          adminName={adminName}
           start={start}
           end={end}
           onClose={() => setModalUserId(null)}

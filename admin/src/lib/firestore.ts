@@ -8,9 +8,7 @@ import {
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
-import { istTodayStr, istDaysAgoStr } from './date';
 import { PAY_FIELDS, type Pay } from './compensation';
-import { pendingOtDayCount } from './otAggregate';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
 import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, WoLedgerEntry } from '@/types';
@@ -371,86 +369,6 @@ export async function getOtApprovalsForDateRange(start: string, end: string): Pr
   return snap.docs
     .map(d => ({ id: d.id, ...d.data() } as OtApproval))
     .filter(a => a.date >= start && a.date <= end);
-}
-
-// Approve a day's overtime with an admin-adjusted amount + reason. Writes a per-day
-// record at users/{uid}/ot_approvals/{date} (idempotent and safe to re-approve).
-export async function approveOt(
-  user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>,
-  date: string,
-  requestedMins: number,
-  approvedMins: number,
-  reason: string,
-  approverName: string,
-): Promise<void> {
-  await writeOtDecision(user, date, requestedMins, approvedMins, 'approved', reason, approverName);
-}
-
-// Reject a day's overtime: records a 0-minute decision so the day stops showing as pending
-// and is logged in history. Reason required (enforced by the caller).
-export async function rejectOt(
-  user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>,
-  date: string,
-  requestedMins: number,
-  reason: string,
-  approverName: string,
-): Promise<void> {
-  await writeOtDecision(user, date, requestedMins, 0, 'rejected', reason, approverName);
-}
-
-// Manually grant OT for a day the system didn't auto-detect (e.g. a missed punch where OT
-// really happened). Records an approved decision flagged `manual:true`; the ledger counts it
-// as granted OT exactly like an approval. Reason required (enforced by the caller).
-export async function setManualOt(
-  user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>,
-  date: string,
-  approvedMins: number,
-  reason: string,
-  approverName: string,
-): Promise<void> {
-  await writeOtDecision(user, date, approvedMins, approvedMins, 'approved', reason, approverName, true);
-}
-
-// Shared writer for an OT decision (approve / reject / manual). One doc per day at
-// users/{uid}/ot_approvals/{date}; the ledger sums approvedMins live (no lifetime counter).
-async function writeOtDecision(
-  user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>,
-  date: string,
-  requestedMins: number,
-  approvedMins: number,
-  status: 'approved' | 'rejected',
-  reason: string,
-  approverName: string,
-  manual = false,
-): Promise<void> {
-  await setDoc(
-    doc(db, 'users', user.id, 'ot_approvals', date),
-    stamped({
-      date, userId: user.id, userName: user.name || '', employeeId: user.employeeId || '',
-      role: user.role || '', requestedMins, approvedMins, status, manual, reason,
-      approvedBy: approverName, approvedAt: Timestamp.now(),
-    }),
-    { merge: true },
-  );
-}
-
-// Total pending-OT DAYS across every ledger-tracking (operations) employee, over the same
-// last-30-days range /ot-shortage itself defaults to. Used only by the admin login reminder
-// popup — pays the same collectionGroup(attendance) cost that page already pays on open; this
-// just moves it to login time (see docs/superpowers/specs/2026-09-17-admin-login-pending-reminder-popup-design.md).
-export async function getPendingOtCount(): Promise<number> {
-  const end   = istTodayStr();
-  const start = istDaysAgoStr(30);
-  const [users, events, planned, approvals, holidaysList, statuses] = await Promise.all([
-    getAllUsers(),
-    getAttendanceForDateRange(start, end),
-    getPlannedHoursForDateRange(start, end),
-    getOtApprovalsForDateRange(start, end),
-    getHolidaysForDateRange(start, end),
-    getAttendanceStatusForDateRange(start, end),
-  ]);
-  const holidaySet = new Set(holidaysList.map(h => h.date));
-  return pendingOtDayCount(users, events, planned, approvals, statuses, holidaySet);
 }
 
 // ── Monthly Settlements ───────────────────────────────────────────────────

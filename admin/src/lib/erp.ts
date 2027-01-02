@@ -1,6 +1,7 @@
 // The ERP decides who may use which screen (ERP DECISIONS 233, 234). Its API is on this same address
 // (`/api/v1/`, passed through by the server). The access token lives in memory only; a reload gets a new
 // one from the ERP that frames us, or from the ERP's httpOnly refresh cookie.
+import type { AttendanceRecord, AttendanceStatus, Holiday, OtApproval, PlannedHours, User } from '@/types';
 import { signInWithCustomToken, signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import { ERP } from './config';
@@ -218,8 +219,52 @@ export async function submissionPhoto(id: string, again = true): Promise<string>
   return URL.createObjectURL(await res.blob());
 }
 
+interface HoursRange {
+  people: AttendanceMonth['people'];
+  punches: { uid: string; date: string; type: string; at: number | null }[];
+  statuses: { uid: string; date: string; status: string; in_time: string; out_time: string }[];
+  planned: AttendanceMonth['planned'];
+  overtime: {
+    uid: string; date: string; requested: number; approved: number; settled: number;
+    status: string; manual: boolean; reason: string; by: string;
+  }[];
+  holidays: AttendanceMonth['holidays'];
+}
+
+/** What a range's hours are added up from, in the shapes `otLedger` and `otAggregate` read. */
+export async function hoursRange(start: string, end: string) {
+  const r = await call<HoursRange>(`whitecoffee/hours/?start=${start}&end=${end}`);
+  return {
+    users: r.people.map(p => ({
+      id: p.uid, name: p.name, employeeId: p.employee_code, role: p.role,
+      plBalance: p.pl_balance === null ? undefined : Number(p.pl_balance),
+    }) as User),
+    events: r.punches.map((p, i) => ({
+      id: String(i), userId: p.uid, date: p.date, type: p.type, timestamp: { seconds: p.at ?? 0 },
+    }) as unknown as AttendanceRecord),
+    statuses: r.statuses.map(s => ({
+      id: s.date, userId: s.uid, date: s.date, status: s.status, inTime: s.in_time, outTime: s.out_time,
+    }) as AttendanceStatus),
+    planned: r.planned.map((p): PlannedHours => ({
+      id: p.date, userId: p.uid, date: p.date, startTime: p.start, endTime: p.end, declaredOtMins: p.declared_ot_minutes,
+    })),
+    approvals: r.overtime.map(o => ({
+      id: o.date, userId: o.uid, date: o.date, requestedMins: o.requested, approvedMins: o.approved, settledMins: o.settled,
+      status: o.status, manual: o.manual, reason: o.reason, approvedBy: o.by,
+    }) as OtApproval),
+    holidays: r.holidays.map((h): Holiday => ({ id: h.date, ...h })),
+  };
+}
+
+/** `manual` grants minutes the punches do not show. The ERP never grants more than waits on the day. */
+export const decideOvertime = (
+  uid: string, date: string, decision: 'approve' | 'reject' | 'manual', reason: string, minutes = 0,
+) => call<HoursRange['overtime'][number]>('whitecoffee/overtime/', {
+  method: 'POST', body: JSON.stringify({ uid, date, decision, reason, minutes }),
+});
+
 /** Requests waiting, 0 for a screen this account does not have. */
-export const waiting = () => call<{ leaves: number; regularizations: number }>('whitecoffee/waiting/');
+export const waiting = () => call<{ leaves: number; regularizations: number; overtime_days: number }>('whitecoffee/waiting/');
 
 export type NoticeGroup = 'all' | 'operations' | 'office' | 'sales' | 'specific';
 export interface NoticeRecipient { uid: string; name: string; employee_code: string; role: string }

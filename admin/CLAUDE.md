@@ -129,6 +129,8 @@ Computed **per worked day** (both check-in and check-out present — absent/leav
 
 **On this branch every change on `/attendance` (planned shift, WO, holidays), `/daily-activity` (Restore to here) and all of `/manpower-utilisation-input` use the ERP** (`src/lib/erp.ts`; rules in riyal-erp `backend/whitecoffee/day_changes.py`). `setPlannedHours`, `markWo`, `clearWo`, `setHoliday`, `deleteHoliday`, `restoreAttendanceToEvent`, `updateAttendanceSiteId` and `holidayGuard.ts`, named elsewhere in this file, are gone from the portal.
 
+**On this branch `/working-hours-shortage-excess`, `/ot-shortage` and the header bell's OT count use the ERP** (`src/lib/erp.ts`; rules in riyal-erp `backend/whitecoffee/overtime.py`). The pages still add up the days with `otLedger.ts`; the ERP has its own copy of that math and never grants more than waits on the day, so **change both together**. `approveOt`, `rejectOt`, `setManualOt`, `getPendingOtCount` and `pendingOtDayCount` are gone, as is the Working Hours WO column (always 0).
+
 **On this branch `/submissions` uses the ERP** (`src/lib/erp.ts`; rules in riyal-erp `backend/whitecoffee/submissions.py`): it says who may edit or close each row, keeps the change history instead of `submission_edits`, and serves the photos.
 
 **On this branch `/regularization` uses the ERP** (`src/lib/erp.ts`; rules in riyal-erp `backend/whitecoffee/regularization.py`), which saves the request, the day's status and the WO debit together. There is no KM box until Conveyance moves to the ERP.
