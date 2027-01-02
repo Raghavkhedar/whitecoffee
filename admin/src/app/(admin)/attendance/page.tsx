@@ -1,7 +1,6 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { setPlannedHours, setHoliday, deleteHoliday, isRestDay, markWo as fsMarkWo, clearWo as fsClearWo } from '@/lib/firestore';
-import { attendanceDay, attendanceMonth } from '@/lib/erp';
+import { attendanceDay, attendanceMonth, planShift, removeHoliday as erpRemoveHoliday, saveHoliday as erpSaveHoliday, setWeeklyOff } from '@/lib/erp';
 import type { User, AttendanceStatus, PlannedHours, Holiday } from '@/types';
 import { RoleBadge, StatusBadge } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
@@ -10,8 +9,6 @@ import { istTodayStr } from '@/lib/date';
 import { LAUNCH_DATE } from '@/lib/config';
 import { classify, resolveOpsWindow, OFFICE_START_MIN, OFFICE_END_MIN } from '@/lib/attendanceRules';
 import { attendanceInTypes, attendanceOutTypes, usesFixedWindow, usesOtShortageLedger } from '@/lib/roleCapabilities';
-import { auth } from '@/lib/firebase';
-import { HOLIDAY_PAST_MESSAGE } from '@/lib/holidayGuard';
 import { isSunday } from '@/lib/leaveDates';
 
 const DAYS_OF_WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -31,7 +28,7 @@ function hhmmToMinutes(s: string | undefined, fallback: number): number {
   return Number.isNaN(h) || Number.isNaN(m) ? fallback : h * 60 + m;
 }
 
-/** A person as this screen needs them; `id` is their WhiteCoffee uid, which the changes below still write to. */
+/** A person as this screen needs them; `id` is their WhiteCoffee uid. */
 type Person = Pick<User, 'id' | 'name' | 'employeeId' | 'role'> & { plBalance?: number };
 
 /** A punch from the ERP. */
@@ -311,7 +308,7 @@ export default function AttendancePage() {
     setSaveError('');
     setPlanWarning('');
     try {
-      await setPlannedHours(userId, date, planned.startTime, planned.endTime, planned.declaredOtMins ?? 0);
+      await planShift(userId, date, planned.startTime, planned.endTime, planned.declaredOtMins ?? 0);
       setDirtyPlans(prev => { const next = new Set(prev); next.delete(key); return next; });
 
       // The nightly run only ever scores *today*, so a shift saved for a past date is stored
@@ -329,22 +326,20 @@ export default function AttendancePage() {
         );
       }
     } catch (err) {
-      setSaveError('Failed to save planned hours. Please try again.');
+      setSaveError(`The shift was not saved. ${err instanceof Error ? err.message : ''}`);
       console.error(err);
     }
     setSaving(prev => ({ ...prev, [key]: false }));
   }
 
-  // Mark / clear a paid WO (no-work day off) for an ops employee. Writes a markedBy:'admin'
-  // status doc the nightly function won't overwrite; clearing removes it so it recomputes.
-  // Passes the loaded month's holiday set so setAttendanceStatus's rest-day guard
-  // (Protocol 1) also catches a weekday holiday client-side, not just a Sunday.
+  // Mark / clear a paid WO (no-work day off) for an ops employee. The nightly run never
+  // overwrites a marked one; clearing removes it, and its 8-hour debit, so the day recomputes.
   async function markWo(user: Person, date: string) {
     const key = `${user.id}__${date}`;
     setSaving(prev => ({ ...prev, [key]: true }));
     setSaveError('');
     try {
-      await fsMarkWo(user, date, holidaySet);
+      await setWeeklyOff(user.id, date, true);
       setStatusByDate(prev => {
         const next = new Map(prev);
         const dayMap = new Map(next.get(date) || new Map<string, AttendanceStatus>());
@@ -353,7 +348,7 @@ export default function AttendancePage() {
         return next;
       });
     } catch (err) {
-      setSaveError('Failed to mark WO. Please try again.');
+      setSaveError(`The WO was not marked. ${err instanceof Error ? err.message : ''}`);
       console.error(err);
     }
     setSaving(prev => ({ ...prev, [key]: false }));
@@ -364,7 +359,7 @@ export default function AttendancePage() {
     setSaving(prev => ({ ...prev, [key]: true }));
     setSaveError('');
     try {
-      await fsClearWo(userId, date);
+      await setWeeklyOff(userId, date, false);
       setStatusByDate(prev => {
         const next = new Map(prev);
         const dayMap = new Map(next.get(date) || new Map<string, AttendanceStatus>());
@@ -373,7 +368,7 @@ export default function AttendancePage() {
         return next;
       });
     } catch (err) {
-      setSaveError('Failed to clear WO. Please try again.');
+      setSaveError(`The WO was not cleared. ${err instanceof Error ? err.message : ''}`);
       console.error(err);
     }
     setSaving(prev => ({ ...prev, [key]: false }));
@@ -387,7 +382,7 @@ export default function AttendancePage() {
     setHolidaySaving(true);
     setHolidayError('');
     try {
-      await setHoliday(selectedDate, holidayForm.title, holidayForm.description, auth.currentUser?.uid || '');
+      await erpSaveHoliday(selectedDate, holidayForm.title, holidayForm.description);
       const saved: Holiday = {
         id: selectedDate, date: selectedDate,
         title: holidayForm.title.trim(), description: holidayForm.description.trim(),
@@ -395,7 +390,7 @@ export default function AttendancePage() {
       setHolidaysByDate(prev => new Map(prev).set(selectedDate, saved));
       setHolidayForm(null);
     } catch (err) {
-      setHolidayError(err instanceof Error && err.message === HOLIDAY_PAST_MESSAGE ? err.message : 'Failed to save holiday. Please try again.');
+      setHolidayError(`The holiday was not saved. ${err instanceof Error ? err.message : ''}`);
       console.error(err);
     }
     setHolidaySaving(false);
@@ -405,29 +400,22 @@ export default function AttendancePage() {
     setHolidaySaving(true);
     setHolidayError('');
     try {
-      await deleteHoliday(selectedDate);
+      await erpRemoveHoliday(selectedDate);
       setHolidaysByDate(prev => { const next = new Map(prev); next.delete(selectedDate); return next; });
       setHolidayForm(null);
     } catch (err) {
-      setHolidayError(err instanceof Error && err.message === HOLIDAY_PAST_MESSAGE ? err.message : 'Failed to remove holiday. Please try again.');
+      setHolidayError(`The holiday was not removed. ${err instanceof Error ? err.message : ''}`);
       console.error(err);
     }
     setHolidaySaving(false);
   }
-
-  // Every holiday date in the loaded month, passed to setAttendanceStatus/markWo so the
-  // client-side rest-day guard (Protocol 1) also blocks a weekday holiday, not just a Sunday
-  // (the server-side firestore.rules check covers the gap for any date outside this month).
-  const holidaySet = useMemo(() => new Set(holidaysByDate.keys()), [holidaysByDate]);
 
   const selectedDayMap   = statusByDate.get(selectedDate) || new Map<string, AttendanceStatus>();
   const selectedPlanMap  = plannedByDate.get(selectedDate) || new Map<string, PlannedHours>();
   const selectedHoliday  = holidaysByDate.get(selectedDate);
   // A day before today is already scored — its holiday can't be added/edited/removed (Regularization instead).
   const selectedIsPast   = selectedDate < todayStr;
-  // The canonical predicate (same one setAttendanceStatus/markWo enforce server-adjacent),
-  // reused rather than re-deriving "is this a rest day" a fourth time in this codebase.
-  const selectedIsRestDay = isRestDay(selectedDate, holidaySet);
+  const selectedIsRestDay = !!selectedHoliday || isSunday(selectedDate);
 
   // Merge stored (Cloud Function) statuses with client-side derived statuses for the summary chips.
   // Sunday/holiday now derive a real status ('Sunday'/'Holiday') via deriveStatus, same as
@@ -883,7 +871,7 @@ export default function AttendancePage() {
                               <span className="text-xs text-text-secondary italic">No data</span>
                             )}
                             {/* WO is illegal on a rest day (Protocol 1) — no control offered there,
-                                matching the server-side guard in setAttendanceStatus/markWo. */}
+                                and the ERP refuses it. */}
                             {hasWo && !selectedIsRestDay && (status === 'WO' ? (
                               <button onClick={() => clearWo(user.id, selectedDate)} disabled={isSaving}
                                 className="text-[11px] text-text-secondary underline hover:text-primary disabled:opacity-50">clear</button>

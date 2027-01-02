@@ -1,10 +1,6 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { restoreAttendanceToEvent } from '@/lib/firestore';
-import { dailyActivity } from '@/lib/erp';
+import { dailyActivity, restorePunches } from '@/lib/erp';
 import { istTodayStr } from '@/lib/date';
 import { deriveState, eventLabel, fromErp, type StatePunch } from '@/lib/attendanceState';
 
@@ -13,7 +9,7 @@ function formatTime(ts: { toDate: () => Date } | undefined) {
   return ts.toDate().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
-/** A person as this screen needs them; `id` is their WhiteCoffee uid, which "Restore to here" still writes to. */
+/** A person as this screen needs them; `id` is their WhiteCoffee uid. */
 interface Person { id: string; name: string; employeeId: string; role: string }
 
 interface Correction {
@@ -50,24 +46,11 @@ export default function DailyActivityPage() {
   const [roleFilter, setRoleFilter]         = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('');
 
-  const [adminName, setAdminName] = useState('Admin');
-  const [adminUid, setAdminUid]   = useState('');
-
   const [pending, setPending]       = useState<PendingRestore | null>(null);
   const [reason, setReason]         = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const isToday = date === todayStr;
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      setAdminUid(user.uid);
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -116,7 +99,10 @@ export default function DailyActivityPage() {
     setSubmitting(true);
     setError('');
     try {
-      await restoreAttendanceToEvent(pending.user.id, date, pending.keepEvent.id, reason.trim(), adminName, adminUid);
+      await restorePunches({
+        uid: pending.user.id, date, keep: pending.keepEvent.id,
+        removing: pending.removed.map(e => e.id), reason: reason.trim(),
+      });
       setPending(null);
       setReason('');
       await loadData();

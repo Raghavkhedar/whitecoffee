@@ -10,12 +10,10 @@ import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
 import { istTodayStr, istDaysAgoStr } from './date';
 import { PAY_FIELDS, type Pay } from './compensation';
-import { WO_DEBIT_MINS } from './otLedger';
 import { pendingOtDayCount } from './otAggregate';
-import { holidayEditError } from './holidayGuard';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
-import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
+import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, WoLedgerEntry } from '@/types';
 
 // ── Write attribution ─────────────────────────────────────────────────────
 //
@@ -35,19 +33,6 @@ import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, Planne
 // by wrapping them in stamped(). See `firebase/firestore.rules`.
 export function stamped<T extends object>(data: T): T & { lastModifiedBy: string; lastModifiedAt: Timestamp } {
   return { ...data, lastModifiedBy: auth.currentUser?.uid ?? 'unknown', lastModifiedAt: Timestamp.now() };
-}
-
-// Add `months` calendar months to a "YYYY-MM-DD" date string, clamping to the target month's
-// last day if it doesn't have enough days (2026-01-31 + 1 month → 2026-02-28, never the raw
-// JS Date behavior of overflowing into March). Used only for wo_ledger's expiresAt (Protocol 3).
-function addCalendarMonths(dateStr: string, months: number): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const targetIndex = (m - 1) + months;
-  const targetYear = y + Math.floor(targetIndex / 12);
-  const targetMonth = ((targetIndex % 12) + 12) % 12; // 0-11
-  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(d, lastDayOfTargetMonth);
-  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
 // ── Users ─────────────────────────────────────────────────────────────────
@@ -267,159 +252,7 @@ export async function updateUserEmail(uid: string, email: string) {
 
 // ── Attendance ────────────────────────────────────────────────────────────
 
-export async function getAttendanceForDate(date: string): Promise<AttendanceRecord[]> {
-  const snap = await getDocs(collectionGroup(db, 'attendance'));
-  return snap.docs
-    .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
-    .filter(r => r.date === date)
-    .sort((a, b) => {
-      const ta = (a.timestamp as unknown as { seconds: number })?.seconds ?? 0;
-      const tb = (b.timestamp as unknown as { seconds: number })?.seconds ?? 0;
-      return ta - tb;
-    });
-}
-
-// Same-day punch correction (Daily Activity page, admin-only). Rewinds one employee's
-// timeline to `keepEventId`: hard-deletes every punch recorded AFTER it and snapshots
-// those punches verbatim into users/{uid}/attendance_corrections/{autoId} with the
-// admin, reason, and kept event. One atomic batch. Re-reads today's events inside the
-// call so a stale client list can't delete the wrong punches. Returns the removed count.
-//
-// Callers MUST restrict this to the current IST day and enforce a non-empty reason;
-// past-day corrections belong to the Regularization flow.
-export async function restoreAttendanceToEvent(
-  uid: string,
-  date: string,
-  keepEventId: string,
-  reason: string,
-  adminName: string,
-  adminUid: string,
-): Promise<number> {
-  // Authoritative re-read of this employee's punches for the date, oldest first.
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'attendance'), where('date', '==', date)),
-  );
-  const events = snap.docs
-    .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
-    .sort((a, b) => {
-      const ta = (a.timestamp as unknown as { seconds: number })?.seconds ?? 0;
-      const tb = (b.timestamp as unknown as { seconds: number })?.seconds ?? 0;
-      return ta - tb;
-    });
-
-  const keepIdx = events.findIndex(e => e.id === keepEventId);
-  if (keepIdx === -1) throw new Error('The punch to restore to no longer exists — reload and try again.');
-
-  const removed = events.slice(keepIdx + 1);
-  if (removed.length === 0) return 0; // already the last punch — nothing to undo
-
-  const batch = writeBatch(db);
-  removed.forEach(e => batch.delete(doc(db, 'users', uid, 'attendance', e.id)));
-
-  const logRef = doc(collection(db, 'users', uid, 'attendance_corrections'));
-  batch.set(logRef, stamped({
-    date,
-    removedEvents: removed,
-    reason,
-    correctedBy: adminName,
-    correctedByUid: adminUid,
-    correctedAt: Timestamp.now(),
-    keptEventId: keepEventId,
-  } satisfies Omit<AttendanceCorrection, 'id'>));
-
-  await batch.commit();
-  return removed.length;
-}
-
 // ── Attendance Status ─────────────────────────────────────────────────────
-
-// Rest-day write guard (Protocol 1 — docs/superpowers/specs/2026-09-14-ot-redesign-design.md).
-// Sundays and company holidays are immutable rest days: no attendance_status doc may be
-// written on them by anyone. Mirrors resolveRestDayType's precedence (holiday wins over
-// Sunday) in firebase/functions/attendanceRules.js — the canonical definition of "is this
-// date a rest day" — without importing that CommonJS module into a browser bundle.
-//
-// `holidays` is an OPTIONAL set of "yyyy-mm-dd" dates, defaulting to empty, per controller
-// ruling: this unconditionally blocks Sundays the moment this guard lands, without requiring
-// every existing call site to be updated to pass the real holiday set — that wiring is
-// Task 4's job. Neither this nor isRestDay reads Firestore itself; the caller looks up
-// holidays and passes them in.
-//
-// Split into a pure boolean (isRestDay) and a throwing wrapper (assertNotRestDay) because
-// cancelLeave (below) needs the boolean form: a rest-day date reached while cancelling a
-// leave range must be silently SKIPPED, not thrown on — see cancelLeave's doc comment.
-// Exported so callers outside this file (e.g. the Regularization page, which needs to know
-// whether a request's date is a rest day to exclude WO as an outcome) can reuse this exact
-// check rather than re-deriving "is this a rest day" — see the module comment above.
-export function isRestDay(date: string, holidays: Set<string> = new Set()): boolean {
-  return holidays.has(date) || new Date(date + 'T00:00:00Z').getUTCDay() === 0;
-}
-
-function assertNotRestDay(date: string, holidays: Set<string> = new Set()): void {
-  if (!isRestDay(date, holidays)) return;
-  const kind = holidays.has(date) ? 'a holiday' : 'a Sunday';
-  throw new Error(`Cannot write attendance status for ${date}: it is ${kind}, an immutable rest day.`);
-}
-
-export async function setAttendanceStatus(
-  userId: string,
-  date: string,
-  data: Omit<AttendanceStatus, 'id' | 'updatedAt'>,
-  holidays: Set<string> = new Set(),
-): Promise<void> {
-  assertNotRestDay(date, holidays);
-  await setDoc(
-    doc(db, 'users', userId, 'attendance_status', date),
-    stamped({ ...data, updatedAt: Timestamp.now() }),
-    { merge: true }
-  );
-}
-
-// Mark a paid WO (no-work day off) for an employee. Writes a markedBy:'admin' status doc the
-// nightly function won't overwrite, AND a matching wo_ledger doc (Protocol 3) that tracks the
-// 480-minute debt as an outstanding, explicitly-settleable record with a 2-month hard expiry.
-// WO is illegal on a rest day (Protocol 1) — a rest day already carries no obligation, so a WO
-// there is meaningless; setAttendanceStatus's guard throws before any such write reaches
-// Firestore, and this whole batch never gets built in that case.
-export async function markWo(user: Pick<User, 'id' | 'name' | 'employeeId' | 'role'>, date: string, holidays: Set<string> = new Set()): Promise<void> {
-  assertNotRestDay(date, holidays);
-  const batch = writeBatch(db);
-  batch.set(
-    doc(db, 'users', user.id, 'attendance_status', date),
-    stamped({
-      date, userId: user.id, userName: user.name || '', employeeId: user.employeeId || '',
-      role: user.role || '', status: 'WO', markedBy: 'admin', updatedAt: Timestamp.now(),
-    }),
-    { merge: true },
-  );
-  const issuedAt = Timestamp.now();
-  const expiresAtDate = addCalendarMonths(istTodayStr(), 2);
-  batch.set(
-    doc(db, 'users', user.id, 'wo_ledger', date),
-    stamped({
-      date, userId: user.id, userName: user.name || '', employeeId: user.employeeId || '',
-      debitMins: WO_DEBIT_MINS, remainingMins: WO_DEBIT_MINS, status: 'outstanding',
-      issuedAt, expiresAt: Timestamp.fromDate(new Date(`${expiresAtDate}T23:59:59+05:30`)),
-      markedBy: 'admin',
-    }),
-  );
-  await batch.commit();
-}
-
-// Remove an admin-set status doc (e.g. clearing a WO) so the nightly function can recompute.
-export async function deleteAttendanceStatus(userId: string, date: string): Promise<void> {
-  await deleteDoc(doc(db, 'users', userId, 'attendance_status', date));
-}
-
-// Clear a WO: deletes both the attendance_status doc and its wo_ledger entry, regardless of
-// settlement progress. Any OT minutes already consumed settling this WO are NOT refunded —
-// a deliberate simplification (Protocol 3), not an oversight.
-export async function clearWo(userId: string, date: string): Promise<void> {
-  const batch = writeBatch(db);
-  batch.delete(doc(db, 'users', userId, 'attendance_status', date));
-  batch.delete(doc(db, 'users', userId, 'wo_ledger', date));
-  await batch.commit();
-}
 
 // All outstanding wo_ledger docs across every employee, for the Outstanding WOs admin view.
 // collectionGroup — see firestore.rules for the matching READ-ONLY collection-group rule.
@@ -528,20 +361,6 @@ export async function getAttendanceForDateRange(start: string, end: string): Pro
       const tb = (b.timestamp as unknown as { seconds: number })?.seconds ?? 0;
       return ta - tb;
     });
-}
-
-export async function setPlannedHours(
-  userId: string,
-  date: string,
-  startTime: string,
-  endTime: string,
-  declaredOtMins = 0,
-): Promise<void> {
-  await setDoc(
-    doc(db, 'users', userId, 'planned_hours', date),
-    stamped({ userId, date, startTime, endTime, declaredOtMins, updatedAt: Timestamp.now() }),
-    { merge: true }
-  );
 }
 
 // ── Overtime Approvals ────────────────────────────────────────────────────
@@ -779,22 +598,6 @@ export async function getHolidaysForDateRange(start: string, end: string): Promi
   return snap.docs.map(d => ({ id: d.id, ...d.data() } as Holiday));
 }
 
-export async function setHoliday(date: string, title: string, description: string, createdBy: string): Promise<void> {
-  const blocked = holidayEditError(date, istTodayStr());
-  if (blocked) throw new Error(blocked);
-  await setDoc(
-    doc(db, 'holidays', date),
-    stamped({ date, title: title.trim(), description: description.trim(), createdBy, createdAt: Timestamp.now() }),
-    { merge: true },
-  );
-}
-
-export async function deleteHoliday(date: string): Promise<void> {
-  const blocked = holidayEditError(date, istTodayStr());
-  if (blocked) throw new Error(blocked);
-  await deleteDoc(doc(db, 'holidays', date));
-}
-
 // ── Conveyance Config ────────────────────────────────────────────────────
 
 export async function getConveyanceConfig(): Promise<{ rate1: number; rate2: number }> {
@@ -808,33 +611,6 @@ export async function getConveyanceConfig(): Promise<{ rate1: number; rate2: num
 
 export async function setConveyanceConfig(rate1: number, rate2: number): Promise<void> {
   await setDoc(doc(db, 'config', 'conveyance'), stamped({ rate1, rate2 }));
-}
-
-// ── Site ID entry ────────────────────────────────────────────────────────
-// Ops type the site name at check-in but leave Site ID + Visit Type + Work Done
-// blank. Admin fills all three directly onto each individual attendance entry from
-// the portal. (Firestore rules allow admins — and managers holding the Attendance or
-// Manpower Utilisation Input tab — to change only these three keys; the rest of the
-// event stays immutable.)
-export async function updateAttendanceSiteId(
-  userId: string, eventId: string, siteId: string, visitType: string, workDoneCategories: string[],
-): Promise<void> {
-  // ⚠️ EXEMPT FROM stamped() — DO NOT ADD lastModifiedBy/lastModifiedAt HERE.
-  // The attendance update rule is:
-  //   allow update: if (isAdmin() || canWriteAttendance())
-  //                 && changedKeysWithin(['siteId', 'visitType', 'workDoneCategories']);
-  // `changedKeysWithin` is `hasOnly(...)`, and it is ANDed onto BOTH branches — the admin
-  // branch does not escape it. A fourth key in this payload therefore makes the write
-  // PERMISSION_DENIED for everyone, silently breaking Site ID entry on the Manpower
-  // Utilisation Input page. The tight key set is deliberate: it is what keeps a punch's
-  // timestamp/location/type tamper-proof, so widening the rule is not the fix either.
-  // The audit trigger still records this change (path, before/after, changedKeys); only
-  // the actor falls back to "unknown" for these three fields.
-  await updateDoc(doc(db, 'users', userId, 'attendance', eventId), {
-    siteId: siteId.trim(),
-    visitType: visitType.trim(),
-    workDoneCategories,
-  });
 }
 
 // ── Conveyance Records ──────────────────────────────────────────────────

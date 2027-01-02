@@ -250,7 +250,7 @@ export interface AttendanceRecord {
 // Audit record of an admin same-day punch correction (Daily Activity page). When an
 // admin rewinds an employee's timeline to a chosen punch, the trailing punches are
 // hard-deleted from users/{uid}/attendance and snapshotted here verbatim, so nothing
-// is lost. Immutable log — created only, never updated. See restoreAttendanceToEvent.
+// is lost. Immutable log — created only, never updated. Written by the ERP.
 export interface AttendanceCorrection {
   id: string;
   date: string;                     // IST day the correction applies to
@@ -300,7 +300,7 @@ export interface ConveyanceRecord {
 }
 
 // One outstanding-or-settled WO debit. Doc id = date (the WO's own date), stored at
-// users/{uid}/wo_ledger/{date}. Created by markWo (Attendance page) and by
+// users/{uid}/wo_ledger/{date}. Created by the ERP (Attendance page) and by
 // the ERP's regularization approval (WO outcome) — the two real WO-creation paths (Protocol 3).
 export interface WoLedgerEntry {
   id: string;             // = date (YYYY-MM-DD), the WO's own date

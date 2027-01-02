@@ -114,6 +114,25 @@ export interface Punch { uid: string; type: string; at: number | null; place: st
 
 export const attendanceMonth = (month: string) => call<AttendanceMonth>(`whitecoffee/attendance/month/?month=${month}`);
 export const attendanceDay = (date: string) => call<Punch[]>(`whitecoffee/attendance/day/?date=${date}`);
+const put = <T>(path: string, body: object) => call<T>(path, { method: 'PUT', body: JSON.stringify(body) });
+/** Times are HH:MM, 24-hour. Operations staff only. */
+export const planShift = (uid: string, date: string, start: string, end: string, declaredOtMinutes: number) =>
+  put<AttendanceMonth['planned'][number]>('whitecoffee/attendance/planned/', { uid, date, start, end, declared_ot_minutes: declaredOtMinutes });
+/** Marking also owes 8 hours back; clearing removes that too. Operations staff only. */
+export const setWeeklyOff = (uid: string, date: string, off: boolean) =>
+  put<AttendanceMonth['statuses'][number]>('whitecoffee/attendance/weekly-off/', { uid, date, off });
+export const saveHoliday = (date: string, title: string, description: string) =>
+  put<AttendanceMonth['holidays'][number]>(`whitecoffee/attendance/holidays/${date}/`, { title, description });
+export const removeHoliday = (date: string) => call<null>(`whitecoffee/attendance/holidays/${date}/`, { method: 'DELETE' });
+
+export interface SiteEntry {
+  id: string; uid: string; name: string; employee_code: string; type: string; at: number | null; place: string;
+  site_id: string; visit_type: string; work_done: string[];
+}
+/** Operations staff's site check-ins and check-outs, by person and time. */
+export const siteEntries = (date: string) => everyPage<SiteEntry>(`whitecoffee/manpower/?date=${date}&`);
+export const saveSiteEntry = (id: string, body: { site_id: string; visit_type: string; work_done: string[] }) =>
+  put<SiteEntry>(`whitecoffee/manpower/${id}/`, body);
 
 export interface ActivityPunch { id: string; type: string; at: number | null; place: string }
 export interface DayActivity {
@@ -129,6 +148,9 @@ export interface DashboardLeave {
 }
 
 export const dailyActivity = (date: string) => everyPage<DayActivity>(`whitecoffee/daily-activity/?date=${date}&`);
+/** Removes today's punches after `keep`. `removing` is what was shown: the ERP refuses if there are others now. */
+export const restorePunches = (body: { uid: string; date: string; keep: string; removing: string[]; reason: string }) =>
+  call<{ removed: number }>('whitecoffee/daily-activity/restore/', { method: 'POST', body: JSON.stringify(body) });
 export const dashboardCounts = () => call<DashboardCounts>('whitecoffee/dashboard/');
 export const dashboardLive = () => everyPage<LivePerson>('whitecoffee/dashboard/live/?');
 export const dashboardLeaves = () => everyPage<DashboardLeave>('whitecoffee/dashboard/leaves/?');
