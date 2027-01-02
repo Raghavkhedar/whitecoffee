@@ -12,6 +12,7 @@ import { useIsMobile } from '@/hooks/useIsMobile';
 interface RegularizationRequest {
   id: string; userId: string; userName: string; employeeId: string; date: string; originalStatus: string; reason: string;
   status: string; approvedStatus: string; approvedBy: string; approverComment: string; restDay: boolean; punches: string[];
+  claimedKm: number | null; earnsConveyance: boolean;
 }
 
 /** "09:30 site in", in India time. */
@@ -84,6 +85,7 @@ export default function RegularizationPage() {
   const isMobile = useIsMobile();
   const { user: portalUser } = useAccess();
   const isAdmin = portalUser?.role === 'admin';
+  const canPayKm = isAdmin || (portalUser?.tabAccess ?? []).includes('/conveyance');
   const [requests, setRequests]       = useState<RegularizationRequest[]>([]);
   const [filter, setFilter]           = useState<Filter>('pending');
   const [month, setMonth]             = useState(currentYearMonth());
@@ -95,11 +97,14 @@ export default function RegularizationPage() {
   const [effIn, setEffIn]             = useState('');
   const [effOut, setEffOut]           = useState('');
   const [paid, setPaid]               = useState(true);
+  const [km, setKm]                   = useState('');
   const [actioning, setActioning]     = useState('');
   const [employeeFilter, setEmployeeFilter]   = useState('');
   const [windowOpen, setWindowOpen]     = useState(false);
   const [togglingWindow, setToggling]   = useState(false);
   const modalIsRestDay = actionModal?.req.restDay ?? false;
+  // Travel is only paid for a day that was worked, to those who earn conveyance.
+  const paysKm = canPayKm && actionModal?.type === 'approve' && actionModal.req.earnsConveyance && ['Present', 'HalfDay', 'SL'].includes(approvedStatus);
 
   useEffect(() => {
     regularizationWindow().then(w => setWindowOpen(w.open)).catch(() => setWindowOpen(false));
@@ -118,6 +123,7 @@ export default function RegularizationPage() {
         id: r.id, userId: r.uid, userName: r.name, employeeId: r.employee_code, date: r.date ?? '',
         originalStatus: r.original_status, reason: r.reason, status: r.status, approvedStatus: r.approved_status ?? '',
         approvedBy: r.approved_by ?? '', approverComment: r.approver_comment ?? '', restDay: r.rest_day,
+        claimedKm: r.claimed_km, earnsConveyance: r.earns_conveyance,
         punches: r.punches.map(punchLabel),
       })));
     } catch (err) {
@@ -135,6 +141,7 @@ export default function RegularizationPage() {
     setPaid(true);
     setEffIn('');
     setEffOut('');
+    setKm(req.claimedKm === null ? '' : String(req.claimedKm));
   }
 
   async function handleAction() {
@@ -154,6 +161,7 @@ export default function RegularizationPage() {
           status: approvedStatus, comment: actionComment,
           ...(carry ? { in_time: effIn, out_time: effOut } : {}),
           ...(approvedStatus === 'SCHL' || approvedStatus === 'Holiday' ? { paid } : {}),
+          ...(paysKm && km.trim() ? { km: km.trim() } : {}),
         });
       } else {
         await rejectRegularization(req.id, actionComment);
@@ -434,6 +442,18 @@ export default function RegularizationPage() {
                 </div>
                 <p className="text-xs text-text-secondary mt-1.5">
                   Set the real in/out for a missed-punch day so it carries shortage/overtime in the OT ledger (operations). Leave blank for a full-day Present.
+                </p>
+              </div>
+            )}
+
+            {paysKm && (
+              <div className="mb-4">
+                <label className="label" htmlFor="km">KM traveled <span className="font-normal text-text-secondary">(optional)</span></label>
+                <input id="km" type="number" min="0" step="0.01" className="input mt-1" value={km}
+                  onChange={e => setKm(e.target.value)} placeholder="e.g. 24.5" />
+                <p className="text-xs text-text-secondary mt-1.5">
+                  {actionModal.req.claimedKm !== null && `The employee claimed ${actionModal.req.claimedKm} km. `}
+                  Pays this date&apos;s travel directly (km × the employee&apos;s own rate). Leave blank to leave conveyance untouched.
                 </p>
               </div>
             )}

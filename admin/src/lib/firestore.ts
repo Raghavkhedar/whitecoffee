@@ -2,8 +2,8 @@
 
 import {
   collection, collectionGroup, doc, getDocs, getDoc,
-  setDoc, updateDoc, deleteDoc, deleteField, writeBatch,
-  Timestamp, where, query, orderBy, limit, 
+  setDoc, updateDoc, deleteDoc, writeBatch,
+  Timestamp, where, query,
   
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
@@ -11,7 +11,7 @@ import { auth, db, functions } from './firebase';
 import { PAY_FIELDS, type Pay } from './compensation';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
-import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, WoLedgerEntry } from '@/types';
+import type { User, AttendanceRecord, AttendanceStatus, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, WoLedgerEntry } from '@/types';
 
 // ── Write attribution ─────────────────────────────────────────────────────
 //
@@ -514,52 +514,6 @@ export async function getHolidaysForDateRange(start: string, end: string): Promi
   );
   const snap = await getDocs(q);
   return snap.docs.map(d => ({ id: d.id, ...d.data() } as Holiday));
-}
-
-// ── Conveyance Config ────────────────────────────────────────────────────
-
-export async function getConveyanceConfig(): Promise<{ rate1: number; rate2: number }> {
-  const snap = await getDoc(doc(db, 'config', 'conveyance'));
-  if (snap.exists()) {
-    const data = snap.data();
-    return { rate1: data.rate1 || 0, rate2: data.rate2 || 0 };
-  }
-  return { rate1: 0, rate2: 0 };
-}
-
-export async function setConveyanceConfig(rate1: number, rate2: number): Promise<void> {
-  await setDoc(doc(db, 'config', 'conveyance'), stamped({ rate1, rate2 }));
-}
-
-// ── Conveyance Records ──────────────────────────────────────────────────
-
-export async function getConveyanceForMonth(month: string): Promise<ConveyanceRecord[]> {
-  const snap = await getDocs(query(collection(db, 'conveyance'), where('month', '==', month)));
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as ConveyanceRecord));
-}
-
-// Approve a pending conveyance day, with the approver's own (possibly edited) amount — the
-// nightly exportToSheets recompute treats any `status: 'approved'` doc as frozen and will never
-// overwrite it (see firebase/functions/conveyanceApproval.js). Reason required for the audit
-// trail, matching the OT/Regularization approval pattern.
-export async function approveConveyance(
-  docId: string, approvedAmount: number, approverName: string, comment: string,
-): Promise<void> {
-  await updateDoc(
-    doc(db, 'conveyance', docId),
-    stamped({ status: 'approved', approvedAmount, approvedBy: approverName, approverComment: comment, reviewedAt: Timestamp.now() }),
-  );
-}
-
-// Reject a pending conveyance day — it stops counting toward payroll and stays frozen (the
-// nightly recompute will never overwrite it). Reason required.
-export async function rejectConveyance(
-  docId: string, approverName: string, comment: string,
-): Promise<void> {
-  await updateDoc(
-    doc(db, 'conveyance', docId),
-    stamped({ status: 'rejected', approvedBy: approverName, approverComment: comment, reviewedAt: Timestamp.now() }),
-  );
 }
 
 // ── Audit log ─────────────────────────────────────────────────────────────

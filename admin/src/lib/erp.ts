@@ -177,14 +177,14 @@ export const cancelLeave = (id: string, dates: string[], reason: string) =>
 export interface Regularization {
   id: string; uid: string; name: string; employee_code: string; date: string | null; original_status: string; reason: string;
   status: string; approved_status: string | null; approved_by: string | null; approver_comment: string | null;
-  claimed_km: number | null; rest_day: boolean; punches: { type: string; at: number }[];
+  claimed_km: number | null; earns_conveyance: boolean; rest_day: boolean; punches: { type: string; at: number }[];
 }
 
 /** Every status when `status` is empty, every month when `month` (yyyy-MM) is. */
 export const regularizations = (status: string, month: string) =>
   everyPage<Regularization>(`whitecoffee/regularizations/?status=${status}&month=${month}&`);
 export const approveRegularization = (
-  id: string, body: { status: string; comment: string; paid?: boolean; in_time?: string; out_time?: string },
+  id: string, body: { status: string; comment: string; paid?: boolean; in_time?: string; out_time?: string; km?: string },
 ) => call<Regularization>(`whitecoffee/regularizations/${id}/approve/`, { method: 'POST', body: JSON.stringify(body) });
 export const rejectRegularization = (id: string, comment: string) =>
   call<Regularization>(`whitecoffee/regularizations/${id}/reject/`, { method: 'POST', body: JSON.stringify({ comment }) });
@@ -192,6 +192,21 @@ export const rejectRegularization = (id: string, comment: string) =>
 export const regularizationWindow = () => call<{ open: boolean }>('whitecoffee/regularizations/window/');
 export const setRegularizationWindow = (open: boolean) =>
   call<{ open: boolean }>('whitecoffee/regularizations/window/', { method: 'PUT', body: JSON.stringify({ open }) });
+
+/** Money and kilometres come as text. `amount` is what counts towards pay: 0 until approved. */
+export interface ConveyanceDay {
+  id: string; uid: string; name: string; employee_code: string; date: string; route: string;
+  km: string; rate: string; computed: string; amount: string; status: string; decided_by: string;
+}
+export interface ConveyanceRates { public_transport: string; own_vehicle: string }
+
+export const conveyanceMonth = (month: string) => everyPage<ConveyanceDay>(`whitecoffee/conveyance/?month=${month}&`);
+export const approveConveyance = (id: string, amount: string, comment: string) =>
+  call<ConveyanceDay>(`whitecoffee/conveyance/${id}/approve/`, { method: 'POST', body: JSON.stringify({ amount, comment }) });
+export const rejectConveyance = (id: string, comment: string) =>
+  call<ConveyanceDay>(`whitecoffee/conveyance/${id}/reject/`, { method: 'POST', body: JSON.stringify({ comment }) });
+export const conveyanceRates = () => call<ConveyanceRates>('whitecoffee/conveyance/rates/');
+export const setConveyanceRates = (rates: ConveyanceRates) => put<ConveyanceRates>('whitecoffee/conveyance/rates/', rates);
 
 export interface Submission {
   id: string; uid: string; name: string; employee_code: string; submitted_at: string | null;
