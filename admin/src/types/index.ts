@@ -80,8 +80,7 @@ export interface OtApproval {
   approvedBy: string;
   approvedAt?: Timestamp;
   settledMins?: number; // Protocol 3: minutes of approvedMins already spent settling a WO debt
-                         // via settleWoDebit — never written by writeOtDecision/approveOt/
-                         // rejectOt/setManualOt. available = approvedMins - settledMins.
+                         // via settleWoDebit — never by an overtime decision. available = approvedMins - settledMins.
 }
 
 export interface AttendanceStatus {
@@ -140,56 +139,6 @@ export interface AttendanceStatus {
 //   sites: SiteAssignmentItem[];
 //   assignedAt?: Timestamp;
 // }
-
-export interface LeaveRequest {
-  id: string;
-  userId: string;
-  userName: string;
-  employeeId: string;
-  leaveType: string;
-  fromDate: string;
-  toDate: string;
-  totalDays: number;
-  reason: string;
-  status: 'pending' | 'approved' | 'rejected';
-  // Sorted "yyyy-MM-dd" dates the approver actually granted, a subset of fromDate…toDate.
-  // Optional: legacy documents and the Android approve action never write it, and on an
-  // approved leave a missing/empty value means the ENTIRE range was granted. "Partial" is
-  // derived from this (see src/lib/leaveDates.ts), never stored as a status.
-  approvedDates?: string[];
-  // Sorted "yyyy-MM-dd" dates an admin later CANCELLED, a subset of what was granted.
-  // A second overlay on top of `approvedDates` — and note the inverted empty case:
-  // empty/absent `approvedDates` means "all granted", empty/absent `cancelledDates`
-  // means "nothing cancelled". Neither `approvedDates` nor the from/to range is ever
-  // rewritten by a cancellation, so the document keeps the whole history: asked for,
-  // granted, then revoked. Effective leave = granted minus cancelled (see
-  // src/lib/leaveDates.ts `effectiveGrantedDates`).
-  cancelledDates?: string[];
-  cancelledBy?: string;
-  cancelComment?: string;
-  lastCancelledAt?: Timestamp;
-  approvedBy: string;
-  approverComment: string;
-  submittedAt?: Timestamp;
-  reviewedAt?: Timestamp;
-}
-
-export interface RegularizationRequest {
-  id: string;
-  userId: string;
-  userName: string;
-  employeeId: string;
-  date: string;
-  originalStatus: string;
-  reason: string;
-  status: 'pending' | 'approved' | 'rejected';
-  approvedBy: string;
-  approverComment: string;
-  approvedStatus?: string;
-  claimedKm?: number | null; // employee-claimed travel distance for a missed-punch day (Protocol 2); Android's toMap() always writes the key, explicit null when unset
-  submittedAt?: Timestamp;
-  reviewedAt?: Timestamp;
-}
 
 export interface PlannedHours {
   id: string;
@@ -300,7 +249,7 @@ export interface AttendanceRecord {
 // Audit record of an admin same-day punch correction (Daily Activity page). When an
 // admin rewinds an employee's timeline to a chosen punch, the trailing punches are
 // hard-deleted from users/{uid}/attendance and snapshotted here verbatim, so nothing
-// is lost. Immutable log — created only, never updated. See restoreAttendanceToEvent.
+// is lost. Immutable log — created only, never updated. Written by the ERP.
 export interface AttendanceCorrection {
   id: string;
   date: string;                     // IST day the correction applies to
@@ -323,35 +272,9 @@ export interface SentNotification {
   sentAt?: Timestamp;
 }
 
-export interface ConveyanceRecord {
-  id: string;
-  userId: string;
-  userName: string;
-  employeeId: string;
-  date: string;
-  month: string;
-  route: string;
-  totalKm: number;
-  ratePerKm: number;
-  conveyance: number;         // formula-computed figure (totalKm × ratePerKm) — never edited directly
-  markedBy?: string; // 'admin' when set via a regularization approval (Protocol 2) — the
-                      // nightly exportToSheets computation skips a doc stamped this way
-  computedAt?: Timestamp;
-  // Manual approval (added 2026-09-22). Absent `status` = a legacy doc written before this
-  // feature existed — grandfathered as approved, same as a `markedBy: 'admin'` doc with no
-  // status. Only `status === 'approved'` (or absent, for legacy) counts toward payroll totals;
-  // `pending` and `rejected` contribute ₹0 until reviewed. See conveyanceApproval.js (functions)
-  // for the mirrored logic.
-  status?: 'pending' | 'approved' | 'rejected';
-  approvedAmount?: number;    // editable by the approver; defaults to `conveyance` if untouched
-  approvedBy?: string;
-  approverComment?: string;
-  reviewedAt?: Timestamp;
-}
-
 // One outstanding-or-settled WO debit. Doc id = date (the WO's own date), stored at
-// users/{uid}/wo_ledger/{date}. Created by markWo (Attendance page) and by
-// approveRegularization's WO-outcome branch — the two real WO-creation paths (Protocol 3).
+// users/{uid}/wo_ledger/{date}. Created by the ERP (Attendance page) and by
+// the ERP's regularization approval (WO outcome) — the two real WO-creation paths (Protocol 3).
 export interface WoLedgerEntry {
   id: string;             // = date (YYYY-MM-DD), the WO's own date
   date: string;
@@ -376,24 +299,4 @@ export interface WoSettlementEntry {
   minsApplied: number;
   appliedBy: string;
   appliedAt: Timestamp;
-}
-
-/**
- * One entry in the tamper-proof audit log (top-level `audit_log`).
- * Written ONLY by the Cloud Function triggers via the Admin SDK; no client can write it.
- * See firebase/functions/auditLog.js.
- */
-export interface AuditEntry {
-  id: string;
-  path: string;
-  collection: string;
-  docId: string;
-  userId: string | null;      // owning user, when the doc lives under users/{uid}
-  changeType: 'create' | 'update' | 'delete';
-  changedKeys: string[];
-  before: Record<string, unknown> | null;
-  after: Record<string, unknown> | null;
-  actor: string;              // lastModifiedBy uid, a business field, or 'unknown'
-  at: string;                 // ISO
-  atMillis: number;
 }

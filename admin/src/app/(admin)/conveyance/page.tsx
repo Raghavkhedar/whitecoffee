@@ -1,29 +1,13 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { getConveyanceForMonth, getConveyanceConfig, setConveyanceConfig, approveConveyance, rejectConveyance } from '@/lib/firestore';
+import { approveConveyance, conveyanceMonth, conveyanceRates, rejectConveyance, setConveyanceRates, type ConveyanceDay } from '@/lib/erp';
 import { useAccess } from '@/components/AccessContext';
-import type { ConveyanceRecord } from '@/types';
 import ExportButton from '@/components/ExportButton';
 import { downloadExcel } from '@/lib/excel';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
 type Filter = 'pending' | 'approved' | 'rejected' | 'all';
 const FILTERS: Filter[] = ['pending', 'approved', 'rejected', 'all'];
-
-// A legacy doc (no `status` field — written before manual approval existed) is grandfathered
-// as approved; see firebase/functions/conveyanceApproval.js for the mirrored server-side rule.
-function statusOf(r: ConveyanceRecord): 'pending' | 'approved' | 'rejected' {
-  return r.status ?? 'approved';
-}
-
-// The rupee figure that counts toward payroll: 0 while pending or rejected, the (possibly
-// edited) approved amount once approved, the raw computed figure for a grandfathered legacy doc.
-function effectiveAmount(r: ConveyanceRecord): number {
-  const status = statusOf(r);
-  if (status === 'pending' || status === 'rejected') return 0;
-  if (r.status === 'approved') return r.approvedAmount ?? r.conveyance;
-  return r.conveyance; // legacy, no status field
-}
 
 function StatusBadge({ status }: { status: string }) {
   const cls = status === 'approved' ? 'badge-approved' : status === 'rejected' ? 'badge-rejected' : 'badge-pending';
@@ -40,7 +24,7 @@ export default function ConveyancePage() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
-  const [records, setRecords] = useState<ConveyanceRecord[]>([]);
+  const [records, setRecords] = useState<ConveyanceDay[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('');
@@ -52,31 +36,23 @@ export default function ConveyancePage() {
   const [ratesSaving, setRatesSaving]   = useState(false);
   const [ratesMsg, setRatesMsg]     = useState('');
 
-  const [actionModal, setActionModal] = useState<{ rec: ConveyanceRecord; type: 'approve' | 'reject' } | null>(null);
+  const [actionModal, setActionModal] = useState<{ rec: ConveyanceDay; type: 'approve' | 'reject' } | null>(null);
   const [approvedAmount, setApprovedAmount] = useState('');
   const [actionComment, setActionComment]   = useState('');
   const [actioning, setActioning]           = useState('');
-  const [adminName, setAdminName]           = useState('Admin');
 
   useEffect(() => {
-    if (portalUser?.name) setAdminName(portalUser.name);
-  }, [portalUser]);
-
-  useEffect(() => {
-    getConveyanceConfig()
-      .then(c => { setRate1(c.rate1 ? String(c.rate1) : ''); setRate2(c.rate2 ? String(c.rate2) : ''); })
+    conveyanceRates()
+      .then(c => { setRate1(Number(c.public_transport) ? String(Number(c.public_transport)) : ''); setRate2(Number(c.own_vehicle) ? String(Number(c.own_vehicle)) : ''); })
       .catch((err: unknown) => setRatesMsg(err instanceof Error ? err.message : String(err)))
       .finally(() => setRatesLoading(false));
   }, []);
 
   async function saveRates() {
     setRatesMsg('');
-    const r1 = parseFloat(rate1) || 0;
-    const r2 = parseFloat(rate2) || 0;
-    if (r1 <= 0 && r2 <= 0) { setRatesMsg('Enter at least one rate.'); return; }
     setRatesSaving(true);
     try {
-      await setConveyanceConfig(r1, r2);
+      await setConveyanceRates({ public_transport: rate1.trim() || '0', own_vehicle: rate2.trim() || '0' });
       setRatesMsg('Saved');
       setTimeout(() => setRatesMsg(''), 2000);
     } catch (err: unknown) {
@@ -89,7 +65,7 @@ export default function ConveyancePage() {
     setLoading(true);
     setError('');
     try {
-      const data = await getConveyanceForMonth(month);
+      const data = await conveyanceMonth(month);
       setRecords(data);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -100,7 +76,7 @@ export default function ConveyancePage() {
   useEffect(() => { loadData(); }, [loadData]);
 
   const employeeFiltered = useMemo(
-    () => employeeFilter ? records.filter(r => r.userId === employeeFilter) : records,
+    () => employeeFilter ? records.filter(r => r.uid === employeeFilter) : records,
     [records, employeeFilter],
   );
 
@@ -110,11 +86,11 @@ export default function ConveyancePage() {
   const summary = useMemo(() => {
     const map = new Map<string, { userName: string; employeeId: string; totalKm: number; totalConveyance: number; days: number }>();
     employeeFiltered.forEach(r => {
-      const entry = map.get(r.userId) || { userName: r.userName, employeeId: r.employeeId, totalKm: 0, totalConveyance: 0, days: 0 };
-      entry.totalKm += r.totalKm;
-      entry.totalConveyance += effectiveAmount(r);
+      const entry = map.get(r.uid) || { userName: r.name, employeeId: r.employee_code, totalKm: 0, totalConveyance: 0, days: 0 };
+      entry.totalKm += Number(r.km);
+      entry.totalConveyance += Number(r.amount);
       entry.days += 1;
-      map.set(r.userId, entry);
+      map.set(r.uid, entry);
     });
     return Array.from(map.values()).sort((a, b) => a.userName.localeCompare(b.userName));
   }, [employeeFiltered]);
@@ -123,11 +99,11 @@ export default function ConveyancePage() {
   const grandKm    = summary.reduce((s, e) => s + e.totalKm, 0);
 
   const tabFiltered = useMemo(
-    () => filter === 'all' ? employeeFiltered : employeeFiltered.filter(r => statusOf(r) === filter),
+    () => filter === 'all' ? employeeFiltered : employeeFiltered.filter(r => r.status === filter),
     [employeeFiltered, filter],
   );
   const sorted = useMemo(
-    () => [...tabFiltered].sort((a, b) => a.date.localeCompare(b.date) || a.userName.localeCompare(b.userName)),
+    () => [...tabFiltered].sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name)),
     [tabFiltered],
   );
 
@@ -146,16 +122,16 @@ export default function ConveyancePage() {
         'Total KM': Number(s.totalKm.toFixed(2)), 'Total Conveyance': Number(s.totalConveyance.toFixed(2)),
       })) },
       { name: 'Daily', rows: sorted.map(r => ({
-        Date: r.date, Employee: r.userName, 'Emp ID': r.employeeId || '', Route: r.route,
-        KM: Number(r.totalKm.toFixed(2)), 'Rate (/km)': r.ratePerKm, Status: statusOf(r),
-        Amount: Number(effectiveAmount(r).toFixed(2)),
+        Date: r.date, Employee: r.name, 'Emp ID': r.employee_code || '', Route: r.route,
+        KM: Number(Number(r.km).toFixed(2)), 'Rate (/km)': r.rate, Status: r.status,
+        Amount: Number(Number(r.amount).toFixed(2)),
       })) },
     ]);
   }
 
-  function openModal(rec: ConveyanceRecord, type: 'approve' | 'reject') {
+  function openModal(rec: ConveyanceDay, type: 'approve' | 'reject') {
     setActionModal({ rec, type });
-    setApprovedAmount(String(rec.conveyance.toFixed(2)));
+    setApprovedAmount(rec.computed);
     setActionComment('');
     setError('');
   }
@@ -164,18 +140,17 @@ export default function ConveyancePage() {
     if (!actionModal) return;
     const { rec, type } = actionModal;
     if (!actionComment.trim()) { setError(`A reason is required to ${type} conveyance.`); return; }
-    let amountValue = 0;
     if (type === 'approve') {
-      amountValue = parseFloat(approvedAmount);
+      const amountValue = parseFloat(approvedAmount);
       if (isNaN(amountValue) || amountValue < 0) { setError('Approved amount must be a non-negative number.'); return; }
     }
     setError('');
     setActioning(rec.id);
     try {
       if (type === 'approve') {
-        await approveConveyance(rec.id, amountValue, adminName, actionComment.trim());
+        await approveConveyance(rec.id, approvedAmount.trim(), actionComment.trim());
       } else {
-        await rejectConveyance(rec.id, adminName, actionComment.trim());
+        await rejectConveyance(rec.id, actionComment.trim());
       }
       setActionModal(null);
       await loadData();
@@ -227,7 +202,7 @@ export default function ConveyancePage() {
             className="input text-sm !py-2 min-w-[180px]"
           >
             <option value="">All Employees</option>
-            {Array.from(new Map(records.map(r => [r.userId, r.userName]))).sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => (
+            {Array.from(new Map(records.map(r => [r.uid, r.name]))).sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => (
               <option key={id} value={id}>{name}</option>
             ))}
           </select>
@@ -322,20 +297,20 @@ export default function ConveyancePage() {
         ) : isMobile ? (
           <div className="divide-y divide-border">
             {sorted.map(r => {
-              const status = statusOf(r);
+              const status = r.status;
               return (
                 <div key={r.id} className="p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-medium text-text-primary truncate">{r.userName}</div>
-                      <div className="text-xs text-text-secondary">{r.employeeId || '—'} · {r.date}</div>
+                      <div className="font-medium text-text-primary truncate">{r.name}</div>
+                      <div className="text-xs text-text-secondary">{r.employee_code || '—'} · {r.date}</div>
                     </div>
                     <StatusBadge status={status} />
                   </div>
                   <div className="text-xs text-text-secondary mt-1.5 truncate" title={r.route}>{r.route}</div>
                   <div className="flex items-center justify-between mt-1.5 text-xs">
-                    <span className="text-text-secondary">{r.totalKm.toFixed(2)} km · ₹{r.ratePerKm}/km</span>
-                    <span className="font-medium text-text-primary">₹{effectiveAmount(r).toFixed(2)}</span>
+                    <span className="text-text-secondary">{Number(r.km).toFixed(2)} km · ₹{r.rate}/km</span>
+                    <span className="font-medium text-text-primary">₹{Number(r.amount).toFixed(2)}</span>
                   </div>
                   {status === 'pending' && canApprove ? (
                     <div className="flex gap-2 mt-3">
@@ -350,8 +325,8 @@ export default function ConveyancePage() {
                         Reject
                       </button>
                     </div>
-                  ) : r.approvedBy ? (
-                    <p className="text-xs text-text-secondary mt-2">{r.approvedBy}</p>
+                  ) : r.decided_by ? (
+                    <p className="text-xs text-text-secondary mt-2">{r.decided_by}</p>
                   ) : null}
                 </div>
               );
@@ -369,16 +344,16 @@ export default function ConveyancePage() {
               </thead>
               <tbody className="divide-y divide-border">
                 {sorted.map(r => {
-                  const status = statusOf(r);
+                  const status = r.status;
                   return (
                     <tr key={r.id} className="hover:bg-background transition-colors">
                       <td className="px-4 py-3 text-text-secondary whitespace-nowrap">{r.date}</td>
-                      <td className="px-4 py-3 font-medium text-text-primary">{r.userName}</td>
-                      <td className="px-4 py-3 text-text-secondary">{r.employeeId || '—'}</td>
+                      <td className="px-4 py-3 font-medium text-text-primary">{r.name}</td>
+                      <td className="px-4 py-3 text-text-secondary">{r.employee_code || '—'}</td>
                       <td className="px-4 py-3 text-text-secondary text-xs max-w-xs truncate" title={r.route}>{r.route}</td>
-                      <td className="px-4 py-3 text-text-secondary">{r.totalKm.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-text-secondary">₹{r.ratePerKm}/km</td>
-                      <td className="px-4 py-3 font-medium text-text-primary">₹{effectiveAmount(r).toFixed(2)}</td>
+                      <td className="px-4 py-3 text-text-secondary">{Number(r.km).toFixed(2)}</td>
+                      <td className="px-4 py-3 text-text-secondary">₹{r.rate}/km</td>
+                      <td className="px-4 py-3 font-medium text-text-primary">₹{Number(r.amount).toFixed(2)}</td>
                       <td className="px-4 py-3"><StatusBadge status={status} /></td>
                       <td className="px-4 py-3">
                         {status === 'pending' && canApprove ? (
@@ -394,8 +369,8 @@ export default function ConveyancePage() {
                               Reject
                             </button>
                           </div>
-                        ) : r.approvedBy ? (
-                          <span className="text-xs text-text-secondary">{r.approvedBy}</span>
+                        ) : r.decided_by ? (
+                          <span className="text-xs text-text-secondary">{r.decided_by}</span>
                         ) : null}
                       </td>
                     </tr>
@@ -414,11 +389,11 @@ export default function ConveyancePage() {
               {actionModal.type === 'approve' ? 'Approve' : 'Reject'} Conveyance
             </h2>
             <p className="text-text-secondary text-sm mb-1">
-              <span className="font-semibold text-text-primary">{actionModal.rec.userName}</span>
+              <span className="font-semibold text-text-primary">{actionModal.rec.name}</span>
               &ensp;&mdash;&ensp;{actionModal.rec.date}
             </p>
             <p className="text-text-secondary text-sm mb-5">
-              {actionModal.rec.route} &ensp;&middot;&ensp; {actionModal.rec.totalKm.toFixed(2)} km @ ₹{actionModal.rec.ratePerKm}/km
+              {actionModal.rec.route} &ensp;&middot;&ensp; {actionModal.rec.km} km @ ₹{actionModal.rec.rate}/km
             </p>
 
             {actionModal.type === 'approve' && (
@@ -431,7 +406,7 @@ export default function ConveyancePage() {
                   onChange={e => setApprovedAmount(e.target.value)}
                 />
                 <p className="text-xs text-text-secondary mt-1.5">
-                  Defaults to the computed figure (₹{actionModal.rec.conveyance.toFixed(2)}) — edit it to approve a different amount.
+                  Defaults to the computed figure (₹{actionModal.rec.computed}) — edit it to approve a different amount.
                 </p>
               </div>
             )}

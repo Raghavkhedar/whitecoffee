@@ -2,9 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { signOut } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
-import { getAllLeaveRequests } from '@/lib/firestore';
+import { erpSignOut, waiting } from '@/lib/erp';
 import { TABS, allowedPaths, type TabDef } from '@/lib/portalAccess';
 import { useAccess } from './AccessContext';
 import { POPUP_SESSION_KEY } from './HeaderNotificationBell';
@@ -36,14 +34,14 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
   // manager without that tab would otherwise trigger a permission-denied read.
   useEffect(() => {
     if (!canSeeLeaves) { setPending(null); return; }
-    getAllLeaveRequests('pending')
-      .then(l => setPending(l.length))
+    waiting()
+      .then(w => setPending(w.leaves))
       .catch(() => setPending(null));
   }, [canSeeLeaves]);
 
   async function handleLogout() {
     try { sessionStorage.removeItem(POPUP_SESSION_KEY); } catch { /* private mode etc. — nothing to clear */ }
-    await signOut(auth);
+    await erpSignOut();
     router.replace('/login');
   }
 

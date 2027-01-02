@@ -2,7 +2,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { getAllLeaveRequests, getAllRegularizationRequests, getPendingOtCount } from '@/lib/firestore';
+import { waiting } from '@/lib/erp';
 
 export const POPUP_SESSION_KEY = 'adminPendingPopupShown';
 
@@ -23,11 +23,7 @@ export default function HeaderNotificationBell() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      getAllLeaveRequests('pending').then(l => l.length).catch(() => 0),
-      getAllRegularizationRequests('pending').then(l => l.length).catch(() => 0),
-      getPendingOtCount().catch(() => 0),
-    ]).then(([leaves, regularizations, ot]) => {
+    waiting().catch(() => ({ leaves: 0, regularizations: 0, overtime_days: 0 })).then(({ leaves, regularizations, overtime_days: ot }) => {
       if (!active) return;
       setCounts({ leaves, regularizations, ot });
       

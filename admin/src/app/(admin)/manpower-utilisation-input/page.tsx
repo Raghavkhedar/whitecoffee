@@ -1,23 +1,20 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { getAttendanceForDate, getAllUsers, updateAttendanceSiteId } from '@/lib/firestore';
-import type { AttendanceRecord, User } from '@/types';
+import { saveSiteEntry, siteEntries as loadSiteEntries, type SiteEntry } from '@/lib/erp';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
 import { istTodayStr } from '@/lib/date';
 import { WORK_DONE_CATEGORIES, WORK_DONE_CATEGORY_SET, WORK_DONE_NA } from '@/lib/categories';
-import { inManpowerReports } from '@/lib/roleCapabilities';
 
-function formatTime(ts: { toDate: () => Date } | undefined) {
-  if (!ts) return '—';
-  return ts.toDate().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+function formatTime(at: number | null) {
+  if (at === null) return '—';
+  return new Date(at * 1000).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
 export default function SiteIdsPage() {
   const todayStr = istTodayStr();
   const [date, setDate]               = useState(todayStr);
-  const [events, setEvents]           = useState<AttendanceRecord[]>([]);
-  const [users, setUsers]             = useState<User[]>([]);
+  const [events, setEvents]           = useState<SiteEntry[]>([]);
   const [loading, setLoading]         = useState(true);
   const [error, setError]             = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('');
@@ -33,23 +30,23 @@ export default function SiteIdsPage() {
     setLoading(true);
     setError('');
     try {
-      const [evs, us] = await Promise.all([getAttendanceForDate(date), getAllUsers()]);
+      const evs = await loadSiteEntries(date);
       setEvents(evs);
-      setUsers(us);
       // Seed drafts from stored siteId + visitType + workDoneCategories.
       const seed: Record<string, string> = {};
       const visitSeed: Record<string, string> = {};
       const workSeed: Record<string, string[]> = {};
       evs.forEach(e => {
-        seed[e.id] = e.siteId || '';
-        visitSeed[e.id] = e.visitType || '';
-        workSeed[e.id] = (e.workDoneCategories || []).filter(c => WORK_DONE_CATEGORY_SET.has(c));
+        seed[e.id] = e.site_id;
+        visitSeed[e.id] = e.visit_type;
+        workSeed[e.id] = e.work_done.filter(c => WORK_DONE_CATEGORY_SET.has(c));
       });
       setDrafts(seed);
       setVisitDrafts(visitSeed);
       setWorkDrafts(workSeed);
       setSavedOk({});
     } catch (err: unknown) {
+      setEvents([]);
       setError(err instanceof Error ? err.message : String(err));
     }
     setLoading(false);
@@ -57,43 +54,24 @@ export default function SiteIdsPage() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const userNameMap = useMemo(() => new Map(users.map(u => [u.id, u.name])), [users]);
-  const userEmpIdMap = useMemo(() => new Map(users.map(u => [u.id, u.employeeId])), [users]);
-  // Only roles that feed the manpower reports (operations) belong here — sales does site
-  // visits for attendance + conveyance only and is excluded from manpower/labor tracking.
-  const manpowerUserIds = useMemo(
-    () => new Set(users.filter(u => inManpowerReports(u.role)).map(u => u.id)),
-    [users],
-  );
+  // The ERP sends only operations staff, by name and then time: nobody else feeds the manpower reports.
+  const siteEntries = useMemo(
+    () => events.filter(e => !employeeFilter || e.uid === employeeFilter), [events, employeeFilter]);
 
-  // Only site check-in/out entries carry a site name + Site ID.
-  const siteEntries = useMemo(() => {
-    const ts = (e: AttendanceRecord) => (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
-    return events
-      .filter(e => e.type === 'site_in' || e.type === 'site_out')
-      .filter(e => manpowerUserIds.has(e.userId))
-      .filter(e => !employeeFilter || e.userId === employeeFilter)
-      .sort((a, b) =>
-        (userNameMap.get(a.userId) || a.userName || '').localeCompare(userNameMap.get(b.userId) || b.userName || '')
-        || ts(a) - ts(b));
-  }, [events, employeeFilter, userNameMap, manpowerUserIds]);
+  // Everyone with an entry on the day, for the filter dropdown.
+  const employeesWithEntries = useMemo(
+    () => Array.from(new Map(events.map(e => [e.uid, e.name])), ([id, name]) => ({ id, name })), [events]);
 
-  // Employees that appear in the (unfiltered) site entries — for the filter dropdown.
-  const employeesWithEntries = useMemo(() => {
-    const ids = new Set(events.filter(e => e.type === 'site_in' || e.type === 'site_out').map(e => e.userId));
-    return users.filter(u => ids.has(u.id) && inManpowerReports(u.role)).sort((a, b) => a.name.localeCompare(b.name));
-  }, [events, users]);
-
-  async function handleSave(entry: AttendanceRecord) {
+  async function handleSave(entry: SiteEntry) {
     const value = drafts[entry.id] ?? '';
     const visit = visitDrafts[entry.id] ?? '';
     const work  = workDrafts[entry.id] ?? [];
     setSaving(prev => ({ ...prev, [entry.id]: true }));
     setError('');
     try {
-      await updateAttendanceSiteId(entry.userId, entry.id, value, visit, work);
+      const saved = await saveSiteEntry(entry.id, { site_id: value, visit_type: visit, work_done: work });
       // Reflect the saved values locally without a full reload.
-      setEvents(prev => prev.map(e => e.id === entry.id ? { ...e, siteId: value.trim(), visitType: visit.trim(), workDoneCategories: work } : e));
+      setEvents(prev => prev.map(e => e.id === entry.id ? saved : e));
       setSavedOk(prev => ({ ...prev, [entry.id]: true }));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -108,14 +86,14 @@ export default function SiteIdsPage() {
   function exportXlsx() {
     downloadSheet(`manpower_utilisation_input_${date}`, 'Manpower Utilisation Input', siteEntries.map(e => ({
       Date: date,
-      Employee: userNameMap.get(e.userId) || e.userName || '',
-      'Emp ID': userEmpIdMap.get(e.userId) || e.employeeId || '',
-      Time: formatTime(e.timestamp as Parameters<typeof formatTime>[0]),
+      Employee: e.name,
+      'Emp ID': e.employee_code,
+      Time: formatTime(e.at),
       'In / Out': e.type === 'site_in' ? 'In' : 'Out',
-      'Site Name': e.siteName || e.marketName || '',
-      'Site ID': e.siteId || '',
-      'Visit Type': e.visitType || '',
-      'Work Done': (e.workDoneCategories || []).join(', '),
+      'Site Name': e.place,
+      'Site ID': e.site_id,
+      'Visit Type': e.visit_type,
+      'Work Done': e.work_done.join(', '),
     })));
   }
 
@@ -191,10 +169,10 @@ export default function SiteIdsPage() {
                   const draft      = drafts[entry.id] ?? '';
                   const visitDraft = visitDrafts[entry.id] ?? '';
                   const workDraft  = workDrafts[entry.id] ?? [];
-                  const workSaved  = (entry.workDoneCategories || []).filter(c => WORK_DONE_CATEGORY_SET.has(c));
+                  const workSaved  = entry.work_done.filter(c => WORK_DONE_CATEGORY_SET.has(c));
                   const normWork   = (a: string[]) => [...a].sort().join('|');
-                  const isDirty = draft.trim() !== (entry.siteId || '').trim()
-                    || visitDraft.trim() !== (entry.visitType || '').trim()
+                  const isDirty = draft.trim() !== entry.site_id.trim()
+                    || visitDraft.trim() !== entry.visit_type.trim()
                     || normWork(workDraft) !== normWork(workSaved);
                   const isSaving = saving[entry.id] || false;
                   // NA is exclusive: ticking NA clears the rest; ticking any trade clears NA.
@@ -213,13 +191,13 @@ export default function SiteIdsPage() {
                   return (
                     <tr key={entry.id} className="border-b border-border/40 hover:bg-background/60 transition-colors">
                       <td className="py-3 pr-4 font-medium text-text-primary">
-                        {userNameMap.get(entry.userId) || entry.userName || '—'}
+                        {entry.name}
                       </td>
                       <td className="py-3 pr-4 text-text-secondary text-xs">
-                        {userEmpIdMap.get(entry.userId) || entry.employeeId || '—'}
+                        {entry.employee_code}
                       </td>
                       <td className="py-3 pr-4 text-text-secondary text-xs">
-                        {formatTime(entry.timestamp as Parameters<typeof formatTime>[0])}
+                        {formatTime(entry.at)}
                       </td>
                       <td className="py-3 pr-4">
                         <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
@@ -228,7 +206,7 @@ export default function SiteIdsPage() {
                           {isIn ? 'In' : 'Out'}
                         </span>
                       </td>
-                      <td className="py-3 pr-4 text-text-primary">{entry.siteName || entry.marketName || '—'}</td>
+                      <td className="py-3 pr-4 text-text-primary">{entry.place || '—'}</td>
                       <td className="py-3 pr-4">
                         <input
                           className="input !py-1.5 !w-36"

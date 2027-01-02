@@ -1,23 +1,28 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { getDashboardStats, getAllUsers, getAttendanceForDate, getAllLeaveRequests, approveLeave, rejectLeave } from '@/lib/firestore';
-import type { User, LeaveRequest } from '@/types';
+import { approveLeave, dashboardCounts, dashboardLeaves, dashboardLive, rejectLeave, type DashboardCounts } from '@/lib/erp';
 import Icon, { type IconName } from '@/components/Icon';
 import { Avatar, RoleBadge, TH, TD } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
-import { istTodayStr } from '@/lib/date';
-import { deriveState, type DerivedStateKind } from '@/lib/attendanceState';
+import { deriveState, fromErp, type DerivedStateKind } from '@/lib/attendanceState';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-interface Stats { totalUsers: number; totalSites: number; pendingLeaves: number; pendingActions: number; earliestPendingSeconds: number | null; todayCheckIns: number; }
+interface Leave {
+  id: string; userName: string; leaveType: string;
+  fromDate: string; toDate: string; totalDays: number; status: string; submittedAt: number;
+}
+
+async function loadLeaves(): Promise<Leave[]> {
+  return (await dashboardLeaves()).map(l => ({
+    id: l.id, userName: l.name, leaveType: l.leave_type, fromDate: l.from_date, toDate: l.to_date,
+    totalDays: Number(l.total_days), status: l.status, submittedAt: l.submitted_at ?? 0,
+  }));
+}
 
 interface LiveStatus {
-  user: User;
+  user: { id: string; name: string; role: string };
   kind: DerivedStateKind;
   label: string;
   location: string;
@@ -35,45 +40,36 @@ function statusColors(kind: DerivedStateKind): { text: string; dot: string } {
 export default function DashboardPage() {
   const router = useRouter();
   const isMobile = useIsMobile();
-  const [stats, setStats]     = useState<Stats | null>(null);
+  const [stats, setStats]     = useState<DashboardCounts | null>(null);
   const [error, setError]     = useState('');
 
   const [liveStatuses, setLiveStatuses] = useState<LiveStatus[]>([]);
   const [liveLoading, setLiveLoading]   = useState(true);
 
-  const [pending, setPending]   = useState<LeaveRequest[]>([]);
-  const [adminName, setAdminName] = useState('Admin');
   const [actioning, setActioning] = useState('');
 
-  const [allLeaves, setAllLeaves] = useState<LeaveRequest[]>([]);
+  const [allLeaves, setAllLeaves] = useState<Leave[]>([]);
   const [showLeavesModal, setShowLeavesModal] = useState(false);
-  const reloadAllLeaves = () => getAllLeaveRequests().then(setAllLeaves).catch(console.error);
+  const failed = (what: string) => (err: unknown) =>
+    setError(`Could not load ${what}. ${err instanceof Error ? err.message : ''}`);
+  // The counts, the list and the window all come from the same two calls, so a decision shows everywhere.
+  const reload = () => Promise.all([
+    dashboardCounts().then(setStats).catch(failed('the numbers')),
+    loadLeaves().then(setAllLeaves).catch(failed('leave requests')),
+  ]);
+  const pending = useMemo(
+    () => allLeaves.filter(l => l.status === 'pending').sort((a, b) => a.submittedAt - b.submittedAt), [allLeaves]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
+    reload();
 
-  useEffect(() => {
-    getDashboardStats()
-      .then(setStats)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-
-    getAllLeaveRequests('pending').then(setPending).catch(console.error);
-    reloadAllLeaves();
-
-    const todayDate = istTodayStr();
-    Promise.all([getAllUsers(), getAttendanceForDate(todayDate)])
-      .then(([users, events]) => {
-        const statuses: LiveStatus[] = users.map(user => {
-          const userEvents = events.filter(e => e.userId === user.id);
+    dashboardLive()
+      .then(people => {
+        const statuses: LiveStatus[] = people.map(p => {
+          const user = { id: p.uid, name: p.name, role: p.role };
           // Same last-punch derivation the Daily Activity page uses, ported from the
           // Android app's own live-state logic — one source of truth for "where are they now".
-          const state = deriveState(userEvents);
+          const state = deriveState(p.type ? [fromErp(p)] : []);
           const active = state.kind === 'SiteCheckedIn' || state.kind === 'MarketCheckedIn'
             || state.kind === 'AtOffice' || state.kind === 'HomeCheckedIn';
           const label = state.kind === 'HomeCheckedIn' ? 'Traveling'
@@ -96,20 +92,20 @@ export default function DashboardPage() {
         });
         setLiveStatuses(statuses);
       })
-      .catch(console.error)
+      .catch(failed('live attendance'))
       .finally(() => setLiveLoading(false));
   }, []);
 
-  async function handleApprove(l: LeaveRequest) {
+  async function handleApprove(l: Leave) {
     setActioning(l.id);
-    try { await approveLeave(l.userId, l.id, adminName); setPending(p => p.filter(x => x.id !== l.id)); }
-    catch { setError('Approval failed.'); }
+    try { await approveLeave(l.id); await reload(); }
+    catch (err) { setError(`Approval failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
-  async function handleReject(l: LeaveRequest) {
+  async function handleReject(l: Leave) {
     setActioning(l.id);
-    try { await rejectLeave(l.userId, l.id, adminName, ''); setPending(p => p.filter(x => x.id !== l.id)); }
-    catch { setError('Rejection failed.'); }
+    try { await rejectLeave(l.id); await reload(); }
+    catch (err) { setError(`Rejection failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -126,16 +122,16 @@ export default function DashboardPage() {
 
   const pendingSub = stats == null
     ? 'Needs review'
-    : stats.pendingActions === 0
+    : stats.pending_actions === 0
       ? 'All caught up'
-      : stats.earliestPendingSeconds != null
-        ? `Earliest since ${new Date(stats.earliestPendingSeconds * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}`
+      : stats.earliest_pending != null
+        ? `Earliest since ${new Date(stats.earliest_pending * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}`
         : 'Needs review';
 
   const statCards: { icon: IconName; value: string | number; label: string; sub: string; subColor: string; onClick?: () => void }[] = [
-    { icon: 'users', value: stats?.totalUsers ?? '—',    label: 'Total employees',  sub: 'Active staff',        subColor: '#9A938C' },
-    { icon: 'list',  value: stats?.todayCheckIns ?? '—', label: 'Checked in today', sub: `of ${stats?.totalUsers ?? '—'} staff`, subColor: '#9A938C' },
-    { icon: 'leave', value: stats?.pendingActions ?? '—', label: 'Pending actions', sub: pendingSub,            subColor: '#B26B07' },
+    { icon: 'users', value: stats?.staff ?? '—',    label: 'Total employees',  sub: 'Active staff',        subColor: '#9A938C' },
+    { icon: 'list',  value: stats?.checked_in_today ?? '—', label: 'Checked in today', sub: `of ${stats?.staff ?? '—'} staff`, subColor: '#9A938C' },
+    { icon: 'leave', value: stats?.pending_actions ?? '—', label: 'Pending actions', sub: pendingSub,            subColor: '#B26B07' },
     { icon: 'calendar', value: leavesThisMonth.length,   label: 'Leaves this month', sub: 'Click to view calendar', subColor: '#2456C7', onClick: () => setShowLeavesModal(true) },
   ];
 
@@ -306,9 +302,8 @@ export default function DashboardPage() {
       {showLeavesModal && (
         <LeavesModal
           leaves={allLeaves}
-          adminName={adminName}
           onClose={() => setShowLeavesModal(false)}
-          onChanged={reloadAllLeaves}
+          onChanged={reload}
         />
       )}
     </div>
@@ -323,11 +318,11 @@ function toDateStr(year: number, month: number, day: number) {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-function submittedSeconds(l: LeaveRequest): number {
-  return (l.submittedAt as unknown as { seconds: number })?.seconds ?? 0;
+function submittedSeconds(l: Leave): number {
+  return l.submittedAt;
 }
 
-function fmtSubmitted(l: LeaveRequest): string {
+function fmtSubmitted(l: Leave): string {
   const secs = submittedSeconds(l);
   if (!secs) return '—';
   return new Date(secs * 1000).toLocaleString('en-IN', {
@@ -335,16 +330,15 @@ function fmtSubmitted(l: LeaveRequest): string {
   });
 }
 
-function LeavesModal({ leaves, adminName, onClose, onChanged }: {
-  leaves: LeaveRequest[];
-  adminName: string;
+function LeavesModal({ leaves, onClose, onChanged }: {
+  leaves: Leave[];
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [viewDate, setViewDate]       = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [actioning, setActioning]     = useState('');
-  const [rejectTarget, setRejectTarget] = useState<LeaveRequest | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<Leave | null>(null);
   const [rejectComment, setRejectComment] = useState('');
   const [error, setError]             = useState('');
 
@@ -368,10 +362,10 @@ function LeavesModal({ leaves, adminName, onClose, onChanged }: {
     [leaves],
   );
 
-  async function handleApprove(l: LeaveRequest) {
+  async function handleApprove(l: Leave) {
     setActioning(l.id);
-    try { await approveLeave(l.userId, l.id, adminName); onChanged(); }
-    catch { setError('Approval failed.'); }
+    try { await approveLeave(l.id); onChanged(); }
+    catch (err) { setError(`Approval failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -379,11 +373,11 @@ function LeavesModal({ leaves, adminName, onClose, onChanged }: {
     if (!rejectTarget) return;
     setActioning(rejectTarget.id);
     try {
-      await rejectLeave(rejectTarget.userId, rejectTarget.id, adminName, rejectComment);
+      await rejectLeave(rejectTarget.id, rejectComment.trim());
       setRejectTarget(null);
       setRejectComment('');
       onChanged();
-    } catch { setError('Rejection failed.'); }
+    } catch (err) { setError(`Rejection failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 

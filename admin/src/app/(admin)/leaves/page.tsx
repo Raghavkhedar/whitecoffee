@@ -1,22 +1,25 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { getAllLeaveRequests, approveLeave, rejectLeave, cancelLeave, getHolidaysForDateRange, sendNotification } from '@/lib/firestore';
+import { approveLeave, cancelLeave, leaveRequests, rejectLeave } from '@/lib/erp';
 import {
   requestedDates, grantedDates, isPartialApproval, isSunday,
-  formatDayLabel, formatDatesShort, partialApprovalMessage,
+  formatDayLabel, formatDatesShort,
   cancelledDates, effectiveGrantedDates, isCancelled, isPartiallyCancelled,
-  leaveCancelledMessage,
 } from '@/lib/leaveDates';
 import { istTodayStr } from '@/lib/date';
-import { MAX_CANCEL_DATES } from '@/lib/leaveCancellation';
-import type { LeaveRequest } from '@/types';
 import { Avatar } from '@/components/ui';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
 import { useAccess } from '@/components/AccessContext';
+
+/** A request as this screen shows it. */
+interface LeaveRequest {
+  id: string; userId: string; userName: string; employeeId: string; leaveType: string; fromDate: string; toDate: string;
+  totalDays: number; reason: string; status: string; submittedAt: Date | null;
+  approvedDates: string[]; approvedBy: string; approverComment: string;
+  cancelledDates: string[]; cancelledBy: string; cancelComment: string;
+  holidays: Record<string, string>;
+}
 
 type Filter = 'pending' | 'approved' | 'rejected' | 'all';
 
@@ -34,29 +37,24 @@ function typeDotColor(t: string) {
   return '#9A938C';
 }
 
-// "17 Sep, 10:42 am" — Firestore Timestamp → readable applied-on datetime. Tolerates
-// legacy docs written before `submittedAt` existed.
-function formatSubmittedAt(t?: { toDate?: () => Date } | null) {
-  return t?.toDate
-    ? t.toDate().toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true })
+// "17 Sep, 10:42 am". Old requests may have no time.
+function formatSubmittedAt(t: Date | null) {
+  return t
+    ? t.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true })
     : '—';
 }
 
 // Whole days since submission — only shown while a request is still pending, so
 // there's no "reviewed" endpoint to net against.
-function pendingLabel(t?: { toDate?: () => Date } | null): string | null {
-  if (!t?.toDate) return null;
-  const days = Math.floor((Date.now() - t.toDate().getTime()) / 86_400_000);
+function pendingLabel(t: Date | null): string | null {
+  if (!t) return null;
+  const days = Math.floor((Date.now() - t.getTime()) / 86_400_000);
   return days <= 0 ? 'Applied today' : `Pending ${days} ${days === 1 ? 'day' : 'days'}`;
 }
 
 export default function LeavesPage() {
-  // Cancelling is ADMIN-ONLY, unlike approve/decline which any Leaves manager may do.
-  // Reverting an already-scored day writes `attendance_status` (needs /attendance or
-  // /regularization) and refunds `plBalance` on the user doc (admin-only in the rules),
-  // so a manager's cancellation would be denied by Firestore the moment it touched a past
-  // day — atomically, but only after they had filled in the form. Hiding the button is the
-  // honest version of a permission they do not have.
+  // Cancelling is ADMIN-ONLY, unlike approve/decline which any Leaves manager may do. The ERP
+  // refuses anyone else; hiding the button saves them filling in a form for nothing.
   const { user: portalUser } = useAccess();
   const canCancel = portalUser?.role === 'admin';
 
@@ -64,17 +62,14 @@ export default function LeavesPage() {
   const [filter, setFilter]   = useState<Filter>('pending');
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
-  const [adminName, setAdminName] = useState('Admin');
   const [rejectModal, setRejectModal] = useState<LeaveRequest | null>(null);
   const [rejectComment, setRejectComment] = useState('');
   const [actioning, setActioning] = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('');
-  // Approve modal: the request being actioned, the ticked dates, the approver's note, and
-  // the holidays inside the requested range (shown flagged — they are never leave days).
+  // Approve modal: the request being actioned, the ticked dates and the approver's note.
   const [approveModal, setApproveModal] = useState<LeaveRequest | null>(null);
   const [approveComment, setApproveComment] = useState('');
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
-  const [modalHolidays, setModalHolidays] = useState<Record<string, string>>({});
   // Cancel modal: the approved request being revoked, the ticked dates, and the mandatory
   // reason. `cancelNote` is the amber "some days were left alone" outcome — a warning, not
   // an error, so it is deliberately not folded into `error`.
@@ -83,21 +78,18 @@ export default function LeavesPage() {
   const [cancelReason, setCancelReason] = useState('');
   const [cancelNote, setCancelNote] = useState('');
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (user) {
-        const snap = await getDoc(doc(db, 'users', user.uid));
-        if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-      }
-    });
-    return unsub;
-  }, []);
-
   async function load() {
     setLoading(true);
     try {
-      const data = await getAllLeaveRequests(filter === 'all' ? undefined : filter);
-      setLeaves(data);
+      const rows = await leaveRequests(filter === 'all' ? '' : filter);
+      setLeaves(rows.map(l => ({
+        id: l.id, userId: l.uid, userName: l.name, employeeId: l.employee_code, leaveType: l.leave_type,
+        fromDate: l.from_date, toDate: l.to_date, totalDays: Number(l.total_days), reason: l.reason, status: l.status,
+        submittedAt: l.submitted_at === null ? null : new Date(l.submitted_at * 1000),
+        approvedDates: l.approved_dates ?? [], approvedBy: l.approved_by ?? '', approverComment: l.approver_comment ?? '',
+        cancelledDates: l.cancelled_dates ?? [], cancelledBy: l.cancelled_by ?? '', cancelComment: l.cancel_comment ?? '',
+        holidays: Object.fromEntries(l.holidays.map(h => [h.date, h.title || 'Holiday'])),
+      })));
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     setLoading(false);
   }
@@ -106,39 +98,24 @@ export default function LeavesPage() {
 
   // Open the picker with every requested date ticked — approving everything stays two clicks.
   function openApprove(leave: LeaveRequest) {
-    const dates = requestedDates(leave);
     setApproveModal(leave);
-    setSelectedDates(dates);
+    setSelectedDates(requestedDates(leave));
     setApproveComment('');
-    setModalHolidays({});
-    if (dates.length > 0) {
-      getHolidaysForDateRange(dates[0], dates[dates.length - 1])
-        .then(hs => setModalHolidays(Object.fromEntries(hs.map(h => [h.date, h.title || 'Holiday']))))
-        .catch(() => { /* flagging is cosmetic — a failed lookup must not block approval */ });
-    }
   }
 
   async function handleApprove() {
     if (!approveModal || selectedDates.length === 0) return;
     const leave    = approveModal;
-    const granted  = [...selectedDates].sort();
-    const total    = requestedDates(leave).length;
-    const partial  = granted.length < total;
+    setError('');
     setActioning(leave.id);
     try {
-      await approveLeave(leave.userId, leave.id, adminName, granted, approveComment.trim());
-      // Only a partial approval notifies — a full approval keeps today's silent behaviour.
-      if (partial) {
-        const { title, body } = partialApprovalMessage({ ...leave, status: 'approved', approvedDates: granted });
-        try {
-          await sendNotification([leave.userId], title, body, 'leave', adminName, 'specific');
-        } catch { setError('Leave approved, but the employee notification failed to send.'); }
-      }
+      // The ERP tells the employee when only some days are granted.
+      await approveLeave(leave.id, approveComment.trim(), [...selectedDates].sort());
       setApproveModal(null);
       setSelectedDates([]);
       setApproveComment('');
       await load();
-    } catch { setError('Approval failed.'); }
+    } catch (err) { setError(`Approval failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -155,20 +132,12 @@ export default function LeavesPage() {
   async function handleCancel() {
     if (!cancelModal || selectedCancelDates.length === 0 || !cancelReason.trim()) return;
     const leave   = cancelModal;
-    const revoked = [...selectedCancelDates].sort();
+    setError('');
     setActioning(leave.id);
     try {
-      const { cancelled, skippedDates, refundedDays } = await cancelLeave(
-        leave.userId, leave.id, adminName, revoked, cancelReason.trim(),
-      );
-      // Always notify: unlike a full approval, a cancellation is never good news the
-      // employee can discover late — they think they have the day off.
-      // `cancelled` is the transaction's authoritative list (re-derived from the server copy of the leave),
-      // so a stale tab's already-cancelled days are not announced to the employee a second time.
-      const { title, body } = leaveCancelledMessage(leave, cancelled);
-      try {
-        await sendNotification([leave.userId], title, body, 'leave', adminName, 'specific');
-      } catch { setError('Leave cancelled, but the employee notification failed to send.'); }
+      // The ERP always tells the employee: they think they have the day off.
+      const { skipped: skippedDates, refunded_days: refundedDays } =
+        await cancelLeave(leave.id, [...selectedCancelDates].sort(), cancelReason.trim());
 
       if (skippedDates.length > 0) {
         setCancelNote(
@@ -191,11 +160,11 @@ export default function LeavesPage() {
     if (!rejectModal) return;
     setActioning(rejectModal.id);
     try {
-      await rejectLeave(rejectModal.userId, rejectModal.id, adminName, rejectComment);
+      await rejectLeave(rejectModal.id, rejectComment.trim());
       setRejectModal(null);
       setRejectComment('');
       await load();
-    } catch { setError('Rejection failed.'); }
+    } catch (err) { setError(`Rejection failed. ${err instanceof Error ? err.message : ''}`); }
     setActioning('');
   }
 
@@ -355,7 +324,7 @@ export default function LeavesPage() {
 
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 max-h-[240px] overflow-y-auto mb-3">
                 {dates.map(d => {
-                  const holiday = modalHolidays[d];
+                  const holiday = approveModal.holidays[d];
                   const rest    = isSunday(d) || !!holiday;
                   return (
                     <label key={d} className="flex items-center gap-2 py-1 text-[13px] cursor-pointer">
@@ -386,7 +355,7 @@ export default function LeavesPage() {
                   Granting {selectedDates.length} of {dates.length} days
                 </span>
               </div>
-              {dates.some(d => isSunday(d) || modalHolidays[d]) && (
+              {dates.some(d => isSunday(d) || approveModal.holidays[d]) && (
                 <p className="text-[11.5px] text-[#A8A29E] mb-3 -mt-2">
                   Sundays and holidays are rest days — they are never counted as leave.
                 </p>
@@ -467,20 +436,13 @@ export default function LeavesPage() {
                 </p>
               )}
 
-              {/* One cancellation is one transaction, capped at MAX_CANCEL_DATES dates (cancelLeave). */}
-              {selectedCancelDates.length > MAX_CANCEL_DATES && (
-                <p className="text-[11.5px] text-[#8A6700] bg-[#FDF6E9] border border-[#EDD9B0] rounded-lg p-2.5 mb-3">
-                  At most {MAX_CANCEL_DATES} days can be cancelled at once. Untick some days, cancel, then cancel the rest in a second pass.
-                </p>
-              )}
-
               <label className="label">Reason <span className="text-[#C42B2B]">*</span></label>
               <textarea className="input min-h-[64px]" value={cancelReason}
                 onChange={e => setCancelReason(e.target.value)} placeholder="Why is this leave being cancelled?" />
 
               <div className="flex gap-3 mt-4">
                 <button className="btn-danger flex-1" onClick={handleCancel}
-                  disabled={!!actioning || selectedCancelDates.length === 0 || selectedCancelDates.length > MAX_CANCEL_DATES || !cancelReason.trim()}>
+                  disabled={!!actioning || selectedCancelDates.length === 0 || !cancelReason.trim()}>
                   Cancel {selectedCancelDates.length} {selectedCancelDates.length === 1 ? 'day' : 'days'}
                 </button>
                 <button className="btn-outline flex-1" onClick={() => setCancelModal(null)}>Keep leave</button>

@@ -1,5 +1,5 @@
 // Standalone tests for the deriveState port. Run: npx tsx src/lib/attendanceState.test.ts
-import { deriveState } from './attendanceState';
+import { deriveState, fromErp } from './attendanceState';
 import type { AttendanceRecord } from '@/types';
 
 let passed = 0;
@@ -22,6 +22,15 @@ function label(name: string, events: AttendanceRecord[], want: string) {
   if (got === want) { passed++; console.log(`  ✓ ${name}`); }
   else { failed++; console.log(`  ✗ ${name}: got "${got}", want "${want}"`); }
 }
+
+// A punch from the ERP has one `place`; each kind must still show it in its own label.
+for (const [type, want] of [
+  ['site_in', 'At Site: Tower'], ['market_in', 'At Market: Tower'], ['office_in', 'At Office: Tower'], ['site_out', 'At Home'],
+]) {
+  const got = deriveState([fromErp({ type, at: 100, place: 'Tower' })]).label;
+  if (got !== want) { console.error(`  ✗ fromErp ${type}: ${got}, wanted ${want}`); process.exit(1); }
+}
+if (fromErp({ type: 'site_in', at: 100, place: '' }).timestamp?.toDate().getTime() !== 100_000) process.exit(1);
 
 console.log('deriveState (last event decides):');
 label('empty → not checked in', [], 'Not checked in');

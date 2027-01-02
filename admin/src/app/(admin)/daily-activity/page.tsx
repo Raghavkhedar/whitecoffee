@@ -1,21 +1,26 @@
 'use client';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
-import { getAttendanceForDate, getAllUsers, restoreAttendanceToEvent, getAttendanceCorrectionsForDate } from '@/lib/firestore';
-import type { AttendanceRecord, AttendanceCorrection, User } from '@/types';
+import { dailyActivity, restorePunches } from '@/lib/erp';
 import { istTodayStr } from '@/lib/date';
-import { deriveState, eventLabel } from '@/lib/attendanceState';
+import { deriveState, eventLabel, fromErp, type StatePunch } from '@/lib/attendanceState';
 
 function formatTime(ts: { toDate: () => Date } | undefined) {
   if (!ts) return '—';
   return ts.toDate().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
-function tsSecs(e: AttendanceRecord): number {
-  return (e.timestamp as unknown as { seconds: number })?.seconds ?? 0;
+/** A person as this screen needs them; `id` is their WhiteCoffee uid. */
+interface Person { id: string; name: string; employeeId: string; role: string }
+
+interface Correction {
+  id: string;
+  removedEvents: StatePunch[];
+  reason: string;
+  correctedBy: string;
+  correctedAt?: { toDate: () => Date };
 }
+
+interface Card { user: Person; events: StatePunch[]; corrections: Correction[] }
 
 const ROLE_ORDER: Record<string, number> = { office: 0, admin: 1, operations: 2, sales: 3 };
 const roleBadge = (role: string) =>
@@ -26,25 +31,20 @@ const roleBadge = (role: string) =>
 
 // A pending "restore to here" awaiting confirmation.
 interface PendingRestore {
-  user: User;
-  keepEvent: AttendanceRecord;
-  removed: AttendanceRecord[];   // punches that will be deleted
+  user: Person;
+  keepEvent: StatePunch;
+  removed: StatePunch[];   // punches that will be deleted
   resultLabel: string;           // derived state after removal
 }
 
 export default function DailyActivityPage() {
   const todayStr = istTodayStr();
   const [date, setDate]             = useState(todayStr);
-  const [events, setEvents]         = useState<AttendanceRecord[]>([]);
-  const [corrections, setCorrections] = useState<AttendanceCorrection[]>([]);
-  const [users, setUsers]           = useState<User[]>([]);
+  const [people, setPeople]         = useState<Card[]>([]);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState('');
   const [roleFilter, setRoleFilter]         = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('');
-
-  const [adminName, setAdminName] = useState('Admin');
-  const [adminUid, setAdminUid]   = useState('');
 
   const [pending, setPending]       = useState<PendingRestore | null>(null);
   const [reason, setReason]         = useState('');
@@ -52,29 +52,21 @@ export default function DailyActivityPage() {
 
   const isToday = date === todayStr;
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (!user) return;
-      setAdminUid(user.uid);
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-    });
-    return unsub;
-  }, []);
-
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [evs, us, corr] = await Promise.all([
-        getAttendanceForDate(date),
-        getAllUsers(),
-        getAttendanceCorrectionsForDate(date),
-      ]);
-      setEvents(evs);
-      setUsers(us);
-      setCorrections(corr);
+      const rows = await dailyActivity(date);
+      setPeople(rows.map(r => ({
+        user: { id: r.uid, name: r.name, employeeId: r.employee_code, role: r.role },
+        events: r.punches.map(fromErp),
+        corrections: r.corrections.map(c => ({
+          id: c.id, reason: c.reason, correctedBy: c.by, removedEvents: c.removed.map(fromErp),
+          correctedAt: c.at === null ? undefined : { toDate: () => new Date(c.at! * 1000) },
+        })),
+      })));
     } catch (err: unknown) {
+      setPeople([]);
       setError(err instanceof Error ? err.message : String(err));
     }
     setLoading(false);
@@ -82,47 +74,19 @@ export default function DailyActivityPage() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const userMap = useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
-
-  // Employees with punches on this date → one card each, oldest-punch-first per person,
+  // One card per employee with punches on this date (the ERP sends them oldest punch first),
   // sorted office → admin → ops then alphabetical, after role/employee filters.
-  const cards = useMemo(() => {
-    const byUser = new Map<string, AttendanceRecord[]>();
-    for (const e of events) {
-      if (!byUser.has(e.userId)) byUser.set(e.userId, []);
-      byUser.get(e.userId)!.push(e);
-    }
-    const rows = Array.from(byUser.entries()).map(([uid, evs]) => {
-      // Fallback for a user who has punches but is missing from the users list (rare).
-      const user = userMap.get(uid) ?? ({ id: uid, name: evs[0]?.userName || 'Unknown', employeeId: evs[0]?.employeeId || '', role: '' } as unknown as User);
-      return { user, events: [...evs].sort((a, b) => tsSecs(a) - tsSecs(b)) };
-    });
-    return rows
-      .filter(r => !roleFilter || r.user.role === roleFilter)
-      .filter(r => !employeeFilter || r.user.id === employeeFilter)
-      .sort((a, b) =>
-        (ROLE_ORDER[a.user.role] ?? 3) - (ROLE_ORDER[b.user.role] ?? 3)
-        || a.user.name.localeCompare(b.user.name));
-  }, [events, userMap, roleFilter, employeeFilter]);
+  const cards = useMemo(() => people
+    .filter(r => !roleFilter || r.user.role === roleFilter)
+    .filter(r => !employeeFilter || r.user.id === employeeFilter)
+    .sort((a, b) =>
+      (ROLE_ORDER[a.user.role] ?? 3) - (ROLE_ORDER[b.user.role] ?? 3)
+      || a.user.name.localeCompare(b.user.name)), [people, roleFilter, employeeFilter]);
 
-  // Corrections grouped by employee (already newest-first from the query).
-  const correctionsByUser = useMemo(() => {
-    const m = new Map<string, AttendanceCorrection[]>();
-    for (const c of corrections) {
-      const uid = c.removedEvents[0]?.userId;
-      if (!uid) continue;
-      if (!m.has(uid)) m.set(uid, []);
-      m.get(uid)!.push(c);
-    }
-    return m;
-  }, [corrections]);
+  const employeesWithEvents = useMemo(
+    () => people.map(r => r.user).sort((a, b) => a.name.localeCompare(b.name)), [people]);
 
-  const employeesWithEvents = useMemo(() => {
-    const ids = new Set(events.map(e => e.userId));
-    return users.filter(u => ids.has(u.id)).sort((a, b) => a.name.localeCompare(b.name));
-  }, [events, users]);
-
-  function openRestore(user: User, timeline: AttendanceRecord[], keepIdx: number) {
+  function openRestore(user: Person, timeline: StatePunch[], keepIdx: number) {
     const keepEvent = timeline[keepIdx];
     const removed = timeline.slice(keepIdx + 1);
     const resultLabel = deriveState(timeline.slice(0, keepIdx + 1)).label;
@@ -135,7 +99,10 @@ export default function DailyActivityPage() {
     setSubmitting(true);
     setError('');
     try {
-      await restoreAttendanceToEvent(pending.user.id, date, pending.keepEvent.id, reason.trim(), adminName, adminUid);
+      await restorePunches({
+        uid: pending.user.id, date, keep: pending.keepEvent.id,
+        removing: pending.removed.map(e => e.id), reason: reason.trim(),
+      });
       setPending(null);
       setReason('');
       await loadData();
@@ -201,7 +168,7 @@ export default function DailyActivityPage() {
         <p className="text-text-secondary text-sm text-center py-8">No attendance activity on this date.</p>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          {cards.map(({ user, events: timeline }) => {
+          {cards.map(({ user, events: timeline, corrections }) => {
             const state = deriveState(timeline);
             return (
               <div key={user.id} className="card">
@@ -229,7 +196,7 @@ export default function DailyActivityPage() {
                               {eventLabel(e.type)}
                               {place && <span className="text-text-secondary"> · {place}</span>}
                             </p>
-                            <p className="text-xs text-text-secondary">{formatTime(e.timestamp as Parameters<typeof formatTime>[0])}</p>
+                            <p className="text-xs text-text-secondary">{formatTime(e.timestamp)}</p>
                           </div>
                           {canRestore && (
                             <button
@@ -245,22 +212,22 @@ export default function DailyActivityPage() {
                   })}
                 </ol>
 
-                {(correctionsByUser.get(user.id) ?? []).length > 0 && (
+                {corrections.length > 0 && (
                   <div className="mt-3 pt-3 border-t border-border">
                     <p className="text-xs font-medium text-text-secondary mb-2">Corrections</p>
                     <ul className="space-y-2">
-                      {(correctionsByUser.get(user.id) ?? []).map(c => (
+                      {corrections.map(c => (
                         <li key={c.id} className="text-xs text-text-secondary">
                           <span className="text-text-primary">⤺ Removed </span>
                           {c.removedEvents.map((e, i) => (
                             <span key={e.id} className="text-text-primary">
                               {i > 0 && ', '}
-                              {eventLabel(e.type)}{(e.siteName || e.marketName || e.locationName) ? ` · ${e.siteName || e.marketName || e.locationName}` : ''} ({formatTime(e.timestamp as Parameters<typeof formatTime>[0])})
+                              {eventLabel(e.type)}{(e.siteName || e.marketName || e.locationName) ? ` · ${e.siteName || e.marketName || e.locationName}` : ''} ({formatTime(e.timestamp)})
                             </span>
                           ))}
                           {' — by '}<span className="text-text-primary">{c.correctedBy}</span>
                           {c.reason && <> · “{c.reason}”</>}
-                          {c.correctedAt && <> · {formatTime(c.correctedAt as Parameters<typeof formatTime>[0])}</>}
+                          {c.correctedAt && <> · {formatTime(c.correctedAt)}</>}
                         </li>
                       ))}
                     </ul>
@@ -291,7 +258,7 @@ export default function DailyActivityPage() {
                 {pending.removed.map(e => (
                   <li key={e.id} className="text-sm text-text-primary flex justify-between gap-3">
                     <span>{eventLabel(e.type)}{(e.siteName || e.marketName || e.locationName) ? ` · ${e.siteName || e.marketName || e.locationName}` : ''}</span>
-                    <span className="text-text-secondary whitespace-nowrap">{formatTime(e.timestamp as Parameters<typeof formatTime>[0])}</span>
+                    <span className="text-text-secondary whitespace-nowrap">{formatTime(e.timestamp)}</span>
                   </li>
                 ))}
               </ul>

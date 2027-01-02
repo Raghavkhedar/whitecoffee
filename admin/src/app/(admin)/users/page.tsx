@@ -31,7 +31,6 @@ const LEVELS = Array.from({ length: 20 }, (_, i) => `Level ${i + 1}`);
 // The tabs a non-admin can be granted (matrix columns / modal checkboxes).
 const GRANTABLE_TABS = TABS.filter(t => !t.adminOnly);
 const GRANTABLE_PATH_SET = new Set(GRANTABLE_TABS.map(t => t.path));
-const tabLabel = (path: string) => GRANTABLE_TABS.find(t => t.path === path)?.label ?? path;
 
 interface FormState {
   name: string;
@@ -470,9 +469,6 @@ export default function UsersPage() {
       Status: u.active === false ? 'Suspended' : 'Active',
       'Employee ID': u.employeeId ?? '',
       Role: u.role ?? '',
-      'Tab Access': u.role === 'admin'
-        ? 'Full access'
-        : (u.tabAccess ?? []).filter(p => GRANTABLE_PATH_SET.has(p)).map(tabLabel).join(', '),
       Categories: getsCategories(u.role) ? (u.categories ?? []).filter(c => EMPLOYEE_CATEGORY_SET.has(c)).join(', ') : '',
       'Salary Rate': u.salaryRate ?? '',
       'PF %': u.pfPercent ?? '',
@@ -567,14 +563,6 @@ export default function UsersPage() {
                     <td className={TD}>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <RoleBadge role={u.role} />
-                        {u.role === 'admin' ? (
-                          <span className="bg-[#EDF2FD] text-[#2456C7] px-1.5 py-0.5 rounded-[6px] text-[11px]">Full access</span>
-                        ) : (() => {
-                          const n = (u.tabAccess ?? []).filter(p => GRANTABLE_PATH_SET.has(p)).length;
-                          return n > 0
-                            ? <span className="bg-[#EDF2FD] text-[#2456C7] px-1.5 py-0.5 rounded-[6px] text-[11px]">{n} tab{n === 1 ? '' : 's'}</span>
-                            : null;
-                        })()}
                         {getsCategories(u.role) && (u.categories ?? []).filter(c => EMPLOYEE_CATEGORY_SET.has(c)).map(c => (
                           <span key={c} className="bg-[#F3EEFA] text-[#6A44B8] px-1.5 py-0.5 rounded-[6px] text-[11px] font-mono">{c}</span>
                         ))}
@@ -678,37 +666,6 @@ export default function UsersPage() {
                   </div>
                 </div>
               )}
-
-              <div>
-                <label className="label">Portal Tab Access <span className="text-text-secondary font-normal">(which admin-portal tabs this employee can use)</span></label>
-                {form.role === 'admin' ? (
-                  <p className="text-[12px] text-text-secondary">Admins always see the entire portal — tab access doesn’t apply.</p>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
-                      {GRANTABLE_TABS.map(tab => {
-                        const checked = form.tabAccess.includes(tab.path);
-                        return (
-                          <label key={tab.path} className="flex items-center gap-2 text-[13.5px] text-[#2A241F] select-none cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={e => setForm(f => ({
-                                ...f,
-                                tabAccess: e.target.checked
-                                  ? [...f.tabAccess, tab.path]
-                                  : f.tabAccess.filter(p => p !== tab.path),
-                              }))}
-                            />
-                            {tab.label}
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <p className="text-[12px] text-text-secondary mt-1">Non-admins can sign into the portal and see only the tabs ticked here. Manage everyone at once on the Access Control page.</p>
-                  </>
-                )}
-              </div>
 
               <div><label className="label">Salary Rate (₹/day)</label><input className="input" type="number" step="any" min="0" value={form.salaryRate} onChange={e => setForm(f => ({ ...f, salaryRate: e.target.value }))} placeholder="e.g. 800" /></div>
               {/* Payroll percentages — recorded only; nothing reads them yet (see User type). */}

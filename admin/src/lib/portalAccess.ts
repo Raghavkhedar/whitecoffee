@@ -44,19 +44,19 @@ export const TABS: TabDef[] = [
   { path: '/submissions',        label: 'Submissions',    icon: 'doc',        group: 'Records' },
   { path: '/conveyance',         label: 'Conveyance',     icon: 'car',        group: 'Records' },
   { path: '/notifications',      label: 'Notifications',  icon: 'bell',       group: 'Records' },
-  // adminOnly is not a preference here: firestore.rules grants `audit_log` reads to admin
-  // ONLY, because entries carry full document snapshots including pay. Granting this tab
-  // to a manager would show them an empty page, not an audit trail.
-  { path: '/audit',              label: 'Audit Trail',    icon: 'search',     group: 'Records', adminOnly: true },
-  // superAdminOnly, not adminOnly: an ordinary admin must not see this even though they
-  // pass isAdminUser() — only a user with superAdmin === true on their own doc does.
-  { path: '/superadmin',         label: 'Superadmin',     icon: 'doc',        group: 'Records', superAdminOnly: true },
 ];
 
 // Set of tab paths a non-admin can be granted (everything not adminOnly or superAdminOnly).
 const GRANTABLE_PATHS = new Set(TABS.filter((t) => !t.adminOnly && !t.superAdminOnly).map((t) => t.path));
 
 type AccessUser = Pick<User, 'role' | 'tabAccess' | 'superAdmin'>;
+
+// The signed-in user with their access as the ERP has it (ERP DECISIONS 234). The Firestore record still
+// says what kind of staff they are; who is an admin, and which tabs, is the ERP's answer.
+export function withErpAccess<T extends AccessUser>(user: T, mine: { admin: boolean; screens: string[] }): T {
+  const role = mine.admin ? 'admin' : user.role === 'admin' ? 'office' : user.role;
+  return { ...user, role, tabAccess: mine.screens, superAdmin: false };
+}
 
 export function isAdminUser(user: AccessUser | null | undefined): boolean {
   return user?.role === 'admin';
