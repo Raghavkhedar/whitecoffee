@@ -10,13 +10,12 @@ import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
 import { istTodayStr, istDaysAgoStr } from './date';
 import { PAY_FIELDS, type Pay } from './compensation';
-import { usesConveyance, usesOtShortageLedger } from './roleCapabilities';
 import { WO_DEBIT_MINS } from './otLedger';
 import { pendingOtDayCount } from './otAggregate';
 import { holidayEditError } from './holidayGuard';
 // Site removed from import — site management not in use
 // DailyAssignment, SiteAssignmentItem removed from import — daily assignment system not in use
-import type { User, AttendanceRecord, AttendanceStatus, RegularizationRequest, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
+import type { User, AttendanceRecord, AttendanceStatus, ConveyanceRecord, PlannedHours, OtApproval, Holiday, Settlement, SpecialAllowance, AttendanceCorrection, WoLedgerEntry } from '@/types';
 
 // ── Write attribution ─────────────────────────────────────────────────────
 //
@@ -265,154 +264,6 @@ export async function updateUserEmail(uid: string, email: string) {
 // export async function clearDailyAssignment(date: string, userId: string): Promise<void> {
 //   await deleteDoc(doc(db, 'daily_assignments', `${date}_${userId}`));
 // }
-
-// ── Regularization Requests ───────────────────────────────────────────────
-
-export async function getAllRegularizationRequests(status?: string): Promise<RegularizationRequest[]> {
-  const snap = await getDocs(collectionGroup(db, 'regularization_requests'));
-  const all  = snap.docs.map(d => ({ id: d.id, ...d.data() } as RegularizationRequest));
-  const filtered = status ? all.filter(r => r.status === status) : all;
-  return filtered.sort((a, b) => {
-    const ta = (a.submittedAt as unknown as { seconds: number })?.seconds ?? 0;
-    const tb = (b.submittedAt as unknown as { seconds: number })?.seconds ?? 0;
-    return status === 'pending' ? ta - tb : tb - ta;
-  });
-}
-
-// One employee's punches for a date, oldest first, as "HH:MM type" strings in IST — shown on the
-// Regularization page so the reviewer sees what was actually recorded next to the reason.
-export async function getPunchLabelsForDay(uid: string, date: string): Promise<string[]> {
-  const snap = await getDocs(query(collection(db, 'users', uid, 'attendance'), where('date', '==', date)));
-  return snap.docs
-    .map(d => d.data() as { type: string; timestamp?: { seconds: number } })
-    .filter(e => e.timestamp)
-    .sort((a, b) => a.timestamp!.seconds - b.timestamp!.seconds)
-    .map(e => {
-      const t = new Date(e.timestamp!.seconds * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
-      return `${t} ${e.type.replace(/_/g, ' ')}`;
-    });
-}
-
-// Approve a regularization request → write the admin attendance_status. When approving to a
-// worked status (Present) the admin may pass effective in/out times ("HH:MM"), captured on the
-// status doc so the OT/shortage ledger can carry that day's shortage/OT (missed-punch fix).
-export async function approveRegularization(
-  userId: string, requestId: string, date: string, approverName: string,
-  comment: string, approvedStatus: string, userName = '', employeeId = '',
-  inTime?: string, outTime?: string, km?: number, paid?: boolean,
-) {
-  // Re-check rather than trust the submitted form: the regularization page already excludes WO
-  // from the outcome list for a rest-day request and refuses to file a request for one at all
-  // (Android), but neither of those is load-bearing here — this write bypasses
-  // setAttendanceStatus's assertNotRestDay (it goes straight to batch.set, per Protocol 1's
-  // "no admin, manager, regularization, or backfill may write... on those dates"), so a stale
-  // form, a race with a holiday just added, or a direct call must still be caught, with a clear
-  // Error instead of a raw permission-denied from firestore.rules' `!isRestDate(date)`.
-  const holidaysOnDate = await getHolidaysForDateRange(date, date);
-  assertNotRestDay(date, new Set(holidaysOnDate.map(h => h.id)));
-
-  const batch = writeBatch(db);
-  batch.update(
-    doc(db, 'users', userId, 'regularization_requests', requestId),
-    stamped({ status: 'approved', approvedBy: approverName, approverComment: comment, approvedStatus, reviewedAt: Timestamp.now() })
-  );
-  // Set in/out only for a Present outcome with both times given; otherwise clear any stale pair
-  // so a re-approval to a non-worked status doesn't leave orphan times on the doc.
-  const carryHours = approvedStatus === 'Present' && !!inTime && !!outTime;
-  batch.set(
-    doc(db, 'users', userId, 'attendance_status', date),
-    stamped({
-      date, userId, userName, employeeId, status: approvedStatus, markedBy: 'admin',
-      inTime: carryHours ? inTime : deleteField(),
-      outTime: carryHours ? outTime : deleteField(),
-      // Clear a stale credit from a previous auto SCHL/Holiday doc: the admin status is the truth now.
-      // SCHL/Holiday are the only statuses whose pay is a credit: the admin picks paid/unpaid
-      // (Holiday with no field is also paid). A paid SCHL here does NOT draw from plBalance.
-      salaryCredit: (approvedStatus === 'SCHL' || approvedStatus === 'Holiday') && paid !== undefined
-        ? (paid ? 1 : 0) : deleteField(),
-      updatedAt: Timestamp.now(),
-    }),
-    { merge: true }
-  );
-
-  // Protocol 3 (docs/superpowers/specs/2026-09-14-ot-redesign-design.md): approving a
-  // regularization TO a WO outcome creates the same wo_ledger debt record as marking WO
-  // directly from the Attendance page — this is the second of the two real WO-creation paths
-  // in the app (the other is attendance/page.tsx's markWo).
-  if (approvedStatus === 'WO') {
-    const userSnap = await getDoc(doc(db, 'users', userId));
-    const targetRole = userSnap.exists() ? (userSnap.data().role as string) : '';
-    if (usesOtShortageLedger(targetRole)) {
-      const issuedAt = Timestamp.now();
-      const expiresAtDate = addCalendarMonths(istTodayStr(), 2);
-      batch.set(
-        doc(db, 'users', userId, 'wo_ledger', date),
-        stamped({
-          date, userId, userName, employeeId,
-          debitMins: WO_DEBIT_MINS, remainingMins: WO_DEBIT_MINS, status: 'outstanding',
-          issuedAt, expiresAt: Timestamp.fromDate(new Date(`${expiresAtDate}T23:59:59+05:30`)),
-          markedBy: 'admin',
-        }),
-      );
-    }
-  } else {
-    // A date that was previously WO but is now being regularized to a different outcome must
-    // have its wo_ledger entry deleted too — orphaned debt must not survive an outcome change.
-    // batch.delete on a non-existent doc is a harmless no-op, so this is safe to run always.
-    batch.delete(doc(db, 'users', userId, 'wo_ledger', date));
-  }
-
-  // Protocol 2 (docs/superpowers/specs/2026-09-14-ot-redesign-design.md): a claimed KM figure
-  // fixes conveyance for a missed-punch day the same way inTime/outTime already fixes OT.
-  // Independent of carryHours — an admin may want to correct conveyance without also touching
-  // the ledger override. Scoped to usesConveyance(role): office/admin never earn conveyance,
-  // so a stray km value on their request must never mint a conveyance doc for them.
-  //
-  // Re-checked here, not trusted from the page: conveyance is only claimable on a worked-day
-  // outcome. Absent/USCHL/WO/SCHL either dock salary or formally assert the day was not worked —
-  // crediting travel reimbursement on the same day would be internally contradictory.
-  const canCreditKm = approvedStatus === 'Present' || approvedStatus === 'HalfDay' || approvedStatus === 'SL';
-  if (canCreditKm && km !== undefined && km >= 0) {
-    const userSnap = await getDoc(doc(db, 'users', userId));
-    const userData = userSnap.exists() ? userSnap.data() : undefined;
-    const targetRole = (userData?.role as string) ?? '';
-    if (usesConveyance(targetRole)) {
-      const rateType = userData?.conveyanceRateType;
-      const { rate1, rate2 } = await getConveyanceConfig();
-      // Mirrors firebase/functions/index.js's rateValues lookup (object-keyed, per-slot
-      // 2.5 fallback) — a plain `(rateType === 2 ? rate2 : rate1) || rate1` diverges from
-      // it whenever rate2 is unset (falls through to rate1 instead of its own 2.5) or
-      // rateType is a legacy string "2" (fails the strict === check).
-      const rates = { 1: rate1 || 2.5, 2: rate2 || 2.5 };
-      const ratePerKm = rates[Number(rateType) as 1 | 2] || rates[1];
-      const conveyance = km * ratePerKm;
-      // This IS a human review — the admin is setting the figure themselves — so it's written
-      // already `approved` (with approvedAmount == the entered figure), not `pending`. Otherwise
-      // it would sit in the pending-approval queue for a second, redundant review.
-      batch.set(
-        doc(db, 'conveyance', `${userId}__${date}`),
-        stamped({
-          userId, userName, employeeId, date, month: date.slice(0, 7),
-          route: 'Regularized (manual entry)', totalKm: km, ratePerKm,
-          conveyance, markedBy: 'admin', computedAt: Timestamp.now(),
-          status: 'approved', approvedAmount: conveyance, approvedBy: approverName, reviewedAt: Timestamp.now(),
-        }),
-        { merge: true },
-      );
-    }
-  }
-
-  await batch.commit();
-}
-
-export async function rejectRegularization(
-  userId: string, requestId: string, approverName: string, comment: string
-) {
-  await updateDoc(
-    doc(db, 'users', userId, 'regularization_requests', requestId),
-    stamped({ status: 'rejected', approvedBy: approverName, approverComment: comment, reviewedAt: Timestamp.now() })
-  );
-}
 
 // ── Attendance ────────────────────────────────────────────────────────────
 
@@ -957,20 +808,6 @@ export async function getConveyanceConfig(): Promise<{ rate1: number; rate2: num
 
 export async function setConveyanceConfig(rate1: number, rate2: number): Promise<void> {
   await setDoc(doc(db, 'config', 'conveyance'), stamped({ rate1, rate2 }));
-}
-
-// ── Regularization Window ────────────────────────────────────────────────
-// Global admin-only toggle: while open, employees may file a regularization for a past
-// date (normally only today is allowed) — see firebase/firestore.rules, which is what
-// actually enforces this, not this function.
-
-export async function getRegularizationWindow(): Promise<{ open: boolean }> {
-  const snap = await getDoc(doc(db, 'config', 'regularizationWindow'));
-  return { open: snap.exists() ? snap.data().open === true : false };
-}
-
-export async function setRegularizationWindowOpen(open: boolean): Promise<void> {
-  await setDoc(doc(db, 'config', 'regularizationWindow'), stamped({ open }));
 }
 
 // ── Site ID entry ────────────────────────────────────────────────────────

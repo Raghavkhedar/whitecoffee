@@ -1,14 +1,22 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
+import { useEffect, useState } from 'react';
 import { useAccess } from '@/components/AccessContext';
-import { getAllRegularizationRequests, approveRegularization, rejectRegularization, getRegularizationWindow, setRegularizationWindowOpen, getHolidaysForDateRange, isRestDay, getPunchLabelsForDay } from '@/lib/firestore';
-import type { RegularizationRequest } from '@/types';
+import {
+  approveRegularization, regularizations, regularizationWindow, rejectRegularization, setRegularizationWindow,
+} from '@/lib/erp';
 import ExportButton from '@/components/ExportButton';
 import { downloadSheet } from '@/lib/excel';
 import { useIsMobile } from '@/hooks/useIsMobile';
+
+/** A request as this screen shows it. */
+interface RegularizationRequest {
+  id: string; userId: string; userName: string; employeeId: string; date: string; originalStatus: string; reason: string;
+  status: string; approvedStatus: string; approvedBy: string; approverComment: string; restDay: boolean; punches: string[];
+}
+
+/** "09:30 site in", in India time. */
+const punchLabel = (p: { type: string; at: number }) =>
+  `${new Date(p.at * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })} ${p.type.replace(/_/g, ' ')}`;
 
 type Filter = 'pending' | 'approved' | 'rejected' | 'all';
 
@@ -76,75 +84,42 @@ export default function RegularizationPage() {
   const isMobile = useIsMobile();
   const { user: portalUser } = useAccess();
   const isAdmin = portalUser?.role === 'admin';
-  // Same check /conveyance itself uses — a Regularization-only manager must never be offered
-  // this field, since a Firestore batch fails atomically if it includes a write they can't
-  // make (see firestore.rules:677-683 and the Protocol 2 spec's Enforcement section).
-  const canClaimConveyance = isAdmin || (portalUser?.tabAccess ?? []).includes('/conveyance');
   const [requests, setRequests]       = useState<RegularizationRequest[]>([]);
   const [filter, setFilter]           = useState<Filter>('pending');
   const [month, setMonth]             = useState(currentYearMonth());
   const [loading, setLoading]         = useState(true);
   const [error, setError]             = useState('');
-  const [adminName, setAdminName]     = useState('Admin');
   const [actionModal, setActionModal] = useState<{ req: RegularizationRequest; type: 'approve' | 'reject' } | null>(null);
   const [actionComment, setActionComment]     = useState('');
   const [approvedStatus, setApprovedStatus]   = useState<string>('Present');
   const [effIn, setEffIn]             = useState('');
   const [effOut, setEffOut]           = useState('');
-  const [km, setKm]                   = useState('');
   const [paid, setPaid]               = useState(true);
   const [actioning, setActioning]     = useState('');
-  // "uid|date" → that day's punches (IST), loaded lazily for the requests on screen.
-  const [punches, setPunches]         = useState<Record<string, string[] | 'loading' | 'error'>>({});
   const [employeeFilter, setEmployeeFilter]   = useState('');
   const [windowOpen, setWindowOpen]     = useState(false);
   const [togglingWindow, setToggling]   = useState(false);
-  // Whether the request currently open in the action modal falls on a rest day (Protocol 1) —
-  // WO is illegal there, so it's excluded from the outcome dropdown. Resolved async (a holiday
-  // lookup) when the modal opens; defaults to false so a Sunday still renders correctly the
-  // instant openModal's synchronous isRestDay(date) check (no holidays) resolves below.
-  const [modalIsRestDay, setModalIsRestDay] = useState(false);
-  // Tracks which request's holiday lookup is currently authoritative for modalIsRestDay — guards
-  // against a stale async resolution overwriting a newer modal's verdict (see openModal below).
-  const activeModalDateRef = useRef<string | null>(null);
+  const modalIsRestDay = actionModal?.req.restDay ?? false;
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async user => {
-      if (user) {
-        const snap = await getDoc(doc(db, 'users', user.uid));
-        if (snap.exists()) setAdminName(snap.data().name ?? 'Admin');
-      }
-    });
-    return unsub;
+    regularizationWindow().then(w => setWindowOpen(w.open)).catch(() => setWindowOpen(false));
   }, []);
 
-  useEffect(() => {
-    getRegularizationWindow().then(w => setWindowOpen(w.open)).catch(() => setWindowOpen(false));
-  }, []);
-
-  useEffect(() => {
-    requests.forEach(r => {
-      const k = `${r.userId}|${r.date}`;
-      if (k in punches) return;
-      setPunches(p => ({ ...p, [k]: 'loading' })); // also stops a second fetch
-      getPunchLabelsForDay(r.userId, r.date).then(l => setPunches(p => ({ ...p, [k]: l }))).catch(() => setPunches(p => ({ ...p, [k]: 'error' })));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requests]);
-
-  const PunchLine = ({ r }: { r: RegularizationRequest }) => {
-    const l = punches[`${r.userId}|${r.date}`];
-    return <p className="text-xs text-text-secondary mt-1">{l === undefined || l === 'loading' ? 'Loading punches…'
-      : l === 'error' ? 'Could not load punches. Reload the page.'
-      : l.length ? l.join(' · ') : 'No punches recorded'}</p>;
-  };
+  const PunchLine = ({ r }: { r: RegularizationRequest }) => (
+    <p className="text-xs text-text-secondary mt-1">{r.punches.length ? r.punches.join(' · ') : 'No punches recorded'}</p>
+  );
 
   async function load() {
     setLoading(true);
     setError('');
     try {
-      const data = await getAllRegularizationRequests(filter === 'all' ? undefined : filter);
-      setRequests(month === 'all' ? data : data.filter(r => r.date.startsWith(month)));
+      const rows = await regularizations(filter === 'all' ? '' : filter, month === 'all' ? '' : month);
+      setRequests(rows.map(r => ({
+        id: r.id, userId: r.uid, userName: r.name, employeeId: r.employee_code, date: r.date ?? '',
+        originalStatus: r.original_status, reason: r.reason, status: r.status, approvedStatus: r.approved_status ?? '',
+        approvedBy: r.approved_by ?? '', approverComment: r.approver_comment ?? '', restDay: r.rest_day,
+        punches: r.punches.map(punchLabel),
+      })));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -160,24 +135,6 @@ export default function RegularizationPage() {
     setPaid(true);
     setEffIn('');
     setEffOut('');
-    setKm(req.claimedKm != null ? String(req.claimedKm) : '');
-    // Synchronous first pass (Sunday only, no holiday lookup yet) so the WO option is already
-    // gone for the common case the instant the modal renders; refined below once holidays load.
-    setModalIsRestDay(isRestDay(req.date));
-    activeModalDateRef.current = req.date;
-    if (type === 'approve') {
-      const requestedDate = req.date;
-      getHolidaysForDateRange(req.date, req.date)
-        .then(holidays => {
-          // Guard against a stale resolution: if the admin closed this modal and opened a
-          // different request before this lookup finished, its result must not overwrite the
-          // newer modal's rest-day verdict.
-          if (activeModalDateRef.current === requestedDate) {
-            setModalIsRestDay(isRestDay(requestedDate, new Set(holidays.map(h => h.id))));
-          }
-        })
-        .catch(() => {}); // leave the Sunday-only verdict in place; the server-side rules are the real guard either way
-    }
   }
 
   async function handleAction() {
@@ -187,37 +144,24 @@ export default function RegularizationPage() {
       if (!!effIn !== !!effOut) { setError('Enter both in and out times, or leave both blank.'); return; }
       if (effIn && effOut && effOut <= effIn) { setError('Out time must be after in time.'); return; }
     }
-    // Conveyance is only claimable on a worked-day outcome — crediting travel reimbursement on
-    // a day simultaneously approved as Absent/USCHL/WO/SCHL (which docks salary or asserts no work
-    // happened) is internally contradictory. SL is a worked day, so it can claim.
-    const canCreditKm = approvedStatus === 'Present' || approvedStatus === 'HalfDay' || approvedStatus === 'SL';
-    let kmValue: number | undefined;
-    if (type === 'approve' && canCreditKm && km.trim()) {
-      kmValue = parseFloat(km);
-      if (isNaN(kmValue) || kmValue < 0) { setError('KM must be a non-negative number.'); return; }
-    }
     setError('');
     setActioning(req.id);
     try {
       if (type === 'approve') {
         // Effective in/out only meaningful for a Present outcome (lets that day carry shortage/OT).
         const carry = approvedStatus === 'Present' && effIn && effOut;
-        await approveRegularization(
-          req.userId, req.id, req.date, adminName, actionComment, approvedStatus, req.userName, req.employeeId,
-          carry ? effIn : undefined, carry ? effOut : undefined, kmValue,
-          approvedStatus === 'SCHL' || approvedStatus === 'Holiday' ? paid : undefined,
-        );
+        await approveRegularization(req.id, {
+          status: approvedStatus, comment: actionComment,
+          ...(carry ? { in_time: effIn, out_time: effOut } : {}),
+          ...(approvedStatus === 'SCHL' || approvedStatus === 'Holiday' ? { paid } : {}),
+        });
       } else {
-        await rejectRegularization(req.userId, req.id, adminName, actionComment);
+        await rejectRegularization(req.id, actionComment);
       }
       setActionModal(null);
       setActionComment('');
       await load();
     } catch (err) {
-      // Surface the real message when there is one — e.g. approveRegularization's rest-day
-      // re-check ("Cannot write attendance status for ... it is a Sunday/holiday, an immutable
-      // rest day.") — rather than always the generic fallback, so this reads as a clear error
-      // instead of a raw permission-denied.
       setError(err instanceof Error ? err.message : `${type === 'approve' ? 'Approval' : 'Rejection'} failed.`);
     }
     setActioning('');
@@ -230,7 +174,7 @@ export default function RegularizationPage() {
     )) return;
     setToggling(true);
     try {
-      await setRegularizationWindowOpen(next);
+      await setRegularizationWindow(next);
       setWindowOpen(next);
     } catch {
       setError('Failed to update the regularization window.');
@@ -238,7 +182,7 @@ export default function RegularizationPage() {
     setToggling(false);
   }
 
-  const isApproveDisabled = !!actioning || actionComment.trim() === '';
+  const isApproveDisabled = modalIsRestDay || !!actioning || actionComment.trim() === '';
   const isRejectDisabled  = !!actioning || actionComment.trim() === '';
 
   const FILTERS: Filter[] = ['pending', 'approved', 'rejected', 'all'];
@@ -460,10 +404,7 @@ export default function RegularizationPage() {
                   value={approvedStatus}
                   onChange={e => { setApprovedStatus(e.target.value); setPaid(e.target.value === 'Holiday'); }}
                 >
-                  {/* WO is illegal on a rest day (Protocol 1) — a Sunday/holiday already carries
-                      no obligation, so a WO there is meaningless and the write is rejected
-                      server-side regardless; simplest not to offer it here. */}
-                  {ATTENDANCE_STATUSES.filter(s => s !== 'WO' || !modalIsRestDay).map(s => (
+                  {ATTENDANCE_STATUSES.map(s => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
@@ -476,8 +417,8 @@ export default function RegularizationPage() {
                 )}
                 {modalIsRestDay && (
                   <p className="text-xs text-text-secondary mt-1.5">
-                    {actionModal.req.date} is a rest day (Sunday/holiday) — WO isn&apos;t offered here.
-                    Work performed on a rest day is handled through OT approval, not regularization.
+                    {actionModal.req.date} is a Sunday or a holiday, so its status cannot be changed: reject the request.
+                    Work on a rest day is handled through OT approval.
                   </p>
                 )}
               </div>
@@ -493,23 +434,6 @@ export default function RegularizationPage() {
                 </div>
                 <p className="text-xs text-text-secondary mt-1.5">
                   Set the real in/out for a missed-punch day so it carries shortage/overtime in the OT ledger (operations). Leave blank for a full-day Present.
-                </p>
-              </div>
-            )}
-
-            {actionModal.type === 'approve' && canClaimConveyance
-              && (approvedStatus === 'Present' || approvedStatus === 'HalfDay' || approvedStatus === 'SL') && (
-              <div className="mb-4">
-                <label className="label">KM traveled <span className="font-normal text-text-secondary">(optional)</span></label>
-                <input
-                  type="number" min="0" step="0.1"
-                  className="input mt-1"
-                  value={km}
-                  onChange={e => setKm(e.target.value)}
-                  placeholder={actionModal.req.claimedKm != null ? `Employee claimed ${actionModal.req.claimedKm} km` : 'e.g. 24.5'}
-                />
-                <p className="text-xs text-text-secondary mt-1.5">
-                  Sets conveyance for this date directly (km × the employee&apos;s own rate). Leave blank to leave conveyance untouched.
                 </p>
               </div>
             )}

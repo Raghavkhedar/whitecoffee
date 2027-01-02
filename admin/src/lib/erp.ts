@@ -145,6 +145,25 @@ export const rejectLeave = (id: string, comment = '') => decide<Leave>(id, 'reje
 export const cancelLeave = (id: string, dates: string[], reason: string) =>
   decide<{ cancelled: string[]; skipped: string[]; refunded_days: number }>(id, 'cancel', { dates, reason });
 
+export interface Regularization {
+  id: string; uid: string; name: string; employee_code: string; date: string | null; original_status: string; reason: string;
+  status: string; approved_status: string | null; approved_by: string | null; approver_comment: string | null;
+  claimed_km: number | null; rest_day: boolean; punches: { type: string; at: number }[];
+}
+
+/** Every status when `status` is empty, every month when `month` (yyyy-MM) is. */
+export const regularizations = (status: string, month: string) =>
+  everyPage<Regularization>(`whitecoffee/regularizations/?status=${status}&month=${month}&`);
+export const approveRegularization = (
+  id: string, body: { status: string; comment: string; paid?: boolean; in_time?: string; out_time?: string },
+) => call<Regularization>(`whitecoffee/regularizations/${id}/approve/`, { method: 'POST', body: JSON.stringify(body) });
+export const rejectRegularization = (id: string, comment: string) =>
+  call<Regularization>(`whitecoffee/regularizations/${id}/reject/`, { method: 'POST', body: JSON.stringify({ comment }) });
+/** Open: staff may ask about a past day, not only today. */
+export const regularizationWindow = () => call<{ open: boolean }>('whitecoffee/regularizations/window/');
+export const setRegularizationWindow = (open: boolean) =>
+  call<{ open: boolean }>('whitecoffee/regularizations/window/', { method: 'PUT', body: JSON.stringify({ open }) });
+
 /** Requests waiting, 0 for a screen this account does not have. */
 export const waiting = () => call<{ leaves: number; regularizations: number }>('whitecoffee/waiting/');
 

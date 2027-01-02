@@ -141,23 +141,6 @@ export interface AttendanceStatus {
 //   assignedAt?: Timestamp;
 // }
 
-export interface RegularizationRequest {
-  id: string;
-  userId: string;
-  userName: string;
-  employeeId: string;
-  date: string;
-  originalStatus: string;
-  reason: string;
-  status: 'pending' | 'approved' | 'rejected';
-  approvedBy: string;
-  approverComment: string;
-  approvedStatus?: string;
-  claimedKm?: number | null; // employee-claimed travel distance for a missed-punch day (Protocol 2); Android's toMap() always writes the key, explicit null when unset
-  submittedAt?: Timestamp;
-  reviewedAt?: Timestamp;
-}
-
 export interface PlannedHours {
   id: string;
   userId: string;
@@ -318,7 +301,7 @@ export interface ConveyanceRecord {
 
 // One outstanding-or-settled WO debit. Doc id = date (the WO's own date), stored at
 // users/{uid}/wo_ledger/{date}. Created by markWo (Attendance page) and by
-// approveRegularization's WO-outcome branch — the two real WO-creation paths (Protocol 3).
+// the ERP's regularization approval (WO outcome) — the two real WO-creation paths (Protocol 3).
 export interface WoLedgerEntry {
   id: string;             // = date (YYYY-MM-DD), the WO's own date
   date: string;
